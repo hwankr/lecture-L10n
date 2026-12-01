@@ -1,0 +1,503 @@
+{
+ "page_01": {
+  "right": 872,
+  "paras": [
+   {
+    "lines": [
+     [
+      450,
+      116,
+      702,
+      178
+     ]
+    ],
+    "en": "Digital Communications",
+    "b": true,
+    "s": 31,
+    "right": 880,
+    "color": [
+     255,
+     255,
+     255
+    ]
+   },
+   {
+    "lines": [
+     [
+      600,
+      190,
+      684,
+      216
+     ]
+    ],
+    "en": "Week 1, Lecture 1",
+    "b": true,
+    "align": "center",
+    "w": 300
+   },
+   {
+    "lines": [
+     [
+      450,
+      236,
+      834,
+      257
+     ],
+     [
+      540,
+      259,
+      744,
+      279
+     ]
+    ],
+    "en": "Chapter 14. Probability and Random Variables (1/2)",
+    "b": true,
+    "align": "center",
+    "w": 300
+   },
+   {
+    "lines": [
+     [
+      403,
+      426,
+      749,
+      460
+     ]
+    ],
+    "en": "Dept. of Information and Communication Engineering, Yeungnam University · {b}Prof. Kwonhue Choi{/b}",
+    "align": "center",
+    "w": 430,
+    "extra": 1,
+    "s": 17
+   }
+  ]
+ },
+ "page_02": {
+  "right": 765,
+  "paras": [
+   {
+    "lines": [
+     28
+    ],
+    "en": "Textbook and Reference Notation",
+    "b": true
+   },
+   {
+    "lines": [
+     79
+    ],
+    "en": "Textbook"
+   },
+   {
+    "lines": [
+     147,
+     169
+    ],
+    "en": "Korean edition: Communication Systems: Problem-Based Learning with MATLAB and Simulink (2nd rev. ed.), Hongreung Science Publishing, 2017."
+   },
+   {
+    "lines": [
+     216
+    ],
+    "en": "How to use the textbook with the notation in these lecture notes"
+   },
+   {
+    "lines": [
+     264
+    ],
+    "en": "e.g. {r}[CH14.4.2C]{/r} : related to Problem 4.2C in Chapter 14 of the textbook",
+    "g": "b2"
+   },
+   {
+    "lines": [
+     289,
+     309
+    ],
+    "en": "If you need theory or explanation while solving a textbook problem, find its problem number in the lecture notes and study with the lecture video.",
+    "g": "b2"
+   },
+   {
+    "lines": [
+     333,
+     353
+    ],
+    "en": "Conversely, to understand these lecture notes more deeply through practice, find and work the corresponding problem in the textbook.",
+    "g": "b2"
+   }
+  ]
+ },
+ "page_03": {
+  "right": 720,
+  "paras": [
+   {
+    "lines": [
+     72
+    ],
+    "en": "Learning Objectives for This Lecture",
+    "b": true
+   },
+   {
+    "lines": [
+     [
+      199,
+      96,
+      660,
+      115
+     ]
+    ],
+    "en": "Learn the basics of probability and random variables, as follows."
+   },
+   {
+    "lines": [
+     131
+    ],
+    "en": "Probability density function (PDF)",
+    "g": "b"
+   },
+   {
+    "lines": [
+     154
+    ],
+    "en": "Mean and variance",
+    "g": "b"
+   },
+   {
+    "lines": [
+     179
+    ],
+    "en": "Commonly used distributions",
+    "g": "b"
+   },
+   {
+    "lines": [
+     203
+    ],
+    "en": "Uniform",
+    "g": "c"
+   },
+   {
+    "lines": [
+     227
+    ],
+    "en": "Gaussian (normal distribution)",
+    "g": "c"
+   },
+   {
+    "lines": [
+     252
+    ],
+    "en": "Rayleigh",
+    "g": "c"
+   },
+   {
+    "lines": [
+     275
+    ],
+    "en": "Integration of the Gaussian distribution and the Q-function",
+    "g": "b"
+   },
+   {
+    "lines": [
+     300
+    ],
+    "en": "Central limit theorem",
+    "g": "b"
+   }
+  ]
+ },
+ "page_04": {
+  "right": 720,
+  "paras": [
+   {
+    "lines": [
+     [
+      172,
+      63,
+      208,
+      82
+     ]
+    ],
+    "en": "Outline",
+    "b": true
+   },
+   {
+    "lines": [
+     105
+    ],
+    "x0": 197,
+    "en": "Random variables and distributions (Properties of independent RVs)",
+    "g": "a"
+   },
+   {
+    "lines": [
+     129
+    ],
+    "x0": 197,
+    "en": "Mean and variance",
+    "g": "a"
+   },
+   {
+    "lines": [
+     154,
+     174
+    ],
+    "x0": 197,
+    "en": "Scaling, constant addition, and sum of RVs",
+    "g": "a"
+   },
+   {
+    "lines": [
+     198
+    ],
+    "x0": 197,
+    "en": "Weighted sum (linear combination) of RVs",
+    "g": "a"
+   },
+   {
+    "lines": [
+     223
+    ],
+    "x0": 197,
+    "en": "Widely used RVs",
+    "g": "a"
+   },
+   {
+    "lines": [
+     247,
+     266
+    ],
+    "x0": 197,
+    "en": "Integration of the Gaussian PDF and the Q-function",
+    "g": "a"
+   },
+   {
+    "lines": [
+     291
+    ],
+    "x0": 197,
+    "en": "Gaussian RV",
+    "g": "a"
+   },
+   {
+    "lines": [
+     316
+    ],
+    "x0": 197,
+    "en": "Central limit theorem (CLT)",
+    "g": "a"
+   }
+  ]
+ },
+ "page_05": {
+  "right": 720,
+  "paras": [
+   {
+    "lines": [
+     25
+    ],
+    "en": "1. Distribution of Random Variables",
+    "b": true
+   },
+   {
+    "lines": [
+     94
+    ],
+    "en": "{r}\"Probability density function\"{/r} of the random variable $X$",
+    "align": "center",
+    "w": 440
+   },
+   {
+    "lines": [
+     263
+    ],
+    "en": "{r}\"Cumulative distribution function\"{/r} of the random variable $X$"
+   }
+  ]
+ },
+ "page_06": {
+  "right": 700,
+  "paras": [
+   {
+    "lines": [
+     26
+    ],
+    "en": "2. Properties of Independent RVs",
+    "b": true
+   },
+   {
+    "lines": [
+     71,
+     93
+    ],
+    "en": "If random variables (RVs) $X$ and $Y$ are independent, the joint PDF of ($X$, $Y$) equals the product of the two PDFs, as below.",
+    "g": "a"
+   },
+   {
+    "lines": [
+     208,
+     228,
+     248
+    ],
+    "en": "[CH15.2A] Let $X_1$ and $X_2$ be independent, and let $X_3$=$X_1$+$X_2$ be their sum. Then the PDF of $X_3$ equals the convolution of the two PDFs, as below.",
+    "g": "a"
+   }
+  ]
+ },
+ "page_07": {
+  "right": 760,
+  "paras": [
+   {
+    "lines": [
+     25
+    ],
+    "en": "3. Mean and Variance",
+    "b": true
+   },
+   {
+    "lines": [
+     67
+    ],
+    "en": "The mean (or average) has the same meaning as the expectation.",
+    "g": "a"
+   },
+   {
+    "lines": [
+     91
+    ],
+    "en": "The expectation of an RV $X$ is written as E($X$) or $m_X$.",
+    "g": "b"
+   },
+   {
+    "lines": [
+     [
+      185,
+      160,
+      724,
+      181
+     ],
+     [
+      186,
+      183,
+      738,
+      201
+     ],
+     [
+      184,
+      203,
+      243,
+      220
+     ]
+    ],
+    "en": "Applying a function to an RV $X$ creates another RV $Y$, i.e., $Y$=$g$($X$), e.g. Y=sin(X), Y=|X|, Y=X³, etc. The mean of $Y$ is then obtained as below.",
+    "g": "a"
+   },
+   {
+    "lines": [
+     289
+    ],
+    "en": "[CH14.6C] Variance",
+    "g": "a"
+   },
+   {
+    "lines": [
+     314
+    ],
+    "en": "The variance of an RV $X$ is written as {@0:385-415} or {@0:467-485}.",
+    "g": "b"
+   }
+  ]
+ },
+ "page_08": {
+  "right": 775,
+  "paras": [
+   {
+    "lines": [
+     25
+    ],
+    "en": "4. Scaling, Constant Addition, and Weighted Sum of RVs",
+    "b": true,
+    "right": 790
+   },
+   {
+    "lines": [
+     80,
+     99
+    ],
+    "en": "For an RV $X$ and two constants $a$ and $b$, define a new RV $Y$=$aX$+$b$; this is the case Y=g(X) with g(X)=aX+b.",
+    "g": "a"
+   },
+   {
+    "lines": [
+     237,
+     255
+    ],
+    "en": "A linear combination of two RVs $X$ and $Y$ creates an RV $Z$, i.e., $Z$=$aX$+$bY$, where $a$ and $b$ are constants.",
+    "g": "a"
+   },
+   {
+    "lines": [
+     [
+      215,
+      294,
+      766,
+      320
+     ]
+    ],
+    "en": "If $X$ and $Y$ are independent, {@0:423-587} (proof on the next slide)",
+    "g": "b"
+   }
+  ]
+ },
+ "page_09": {
+  "right": 790,
+  "paras": [
+   {
+    "lines": [
+     25
+    ],
+    "en": "4. Scaling, Constant Addition, and Weighted Sum of RVs",
+    "b": true
+   },
+   {
+    "lines": [
+     71
+    ],
+    "en": "Proof (applied in [CH15.2C])",
+    "g": "a"
+   },
+   {
+    "lines": [
+     259
+    ],
+    "en": "Above, {@0:243-500} and {@0:543-608} is the joint PDF of ($X$, $Y$).",
+    "g": "a"
+   },
+   {
+    "lines": [
+     [
+      181,
+      277,
+      340,
+      296
+     ]
+    ],
+    "en": "Since $X$ and $Y$ are independent,",
+    "g": "a"
+   },
+   {
+    "lines": [
+     338
+    ],
+    "en": "Therefore, substituting,",
+    "g": "a"
+   },
+   {
+    "lines": [
+     413
+    ],
+    "en": "Substituting into the original equation, {@0:312-496}",
+    "g": "a"
+   }
+  ]
+ }
+}

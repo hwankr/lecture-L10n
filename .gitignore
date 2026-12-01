@@ -1,0 +1,28 @@
+# 깃에는 코드와 문서만 올린다. 영상, 강의자료, 결과물은 올리지 않는다.
+*.mp4
+*.pptx
+*.pdf
+*.png
+*.PNG
+*.jpg
+*.jpeg
+
+# 다시 만들 수 있는 폴더
+lessons/*/pages/
+lessons/*/pages_ko/
+lessons/*/work/
+lessons/*/runs/
+lessons/*/out/
+lessons/*/subs/
+meeting_*/*/result/
+
+# 파이썬
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 편집기, 윈도우
+.vscode/
+Thumbs.db
+desktop.ini
