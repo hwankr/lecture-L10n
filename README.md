@@ -6,6 +6,7 @@
 - **2번**: 강의자료 없이, 영상 화면만 보고 실시간처럼 번역해 영어 화면으로 바꾼다.
 - **3번**: 미리 준비한 번역을 원본 줄 자리에 써넣은 화면을 만들어 두고, 강의 중에는 바로 교체한다.
 - **자막**: 영상의 말소리를 한국어 글로 옮기고(전사), 영어로 번역해 자막으로 영상에 입힌다.
+- **더빙**: 번역한 문장을 영어 음성으로 합성해, 원래 말한 시각에 맞춰 영상에 입힌다.
 
 ## 폴더 구조
 
@@ -19,6 +20,8 @@ lecture-L10n/
 │  ├─ transcribe.py           [자막] 말소리를 한국어 글로 옮기기 (단어별 시각 포함)
 │  ├─ translate_subs.py       [자막] 전사 결과를 영어로 번역해 영어 자막 만들기
 │  ├─ burn_subs.py            [자막] 자막을 영상에 입히기
+│  ├─ speech_text.py          [더빙] 자막용 영어를 읽을 문장으로 바꾸기 (수식 표기 → 읽는 말)
+│  ├─ dub.py                  [더빙] 영어 음성 합성, 시간 맞춰 영상에 입히기
 │  └─ screen/
 │     ├─ detect_lines.py      화면에서 글자 줄 위치 찾기 (Tesseract)
 │     └─ render_en.py         한국어 줄을 지우고 같은 자리에 영어 써넣기
@@ -33,6 +36,7 @@ lecture-L10n/
 │     ├─ prepared_en/         원본 줄 자리에 영어를 써넣은 화면 (3번)
 │     ├─ out/                 1번 결과 영상
 │     ├─ subs/                전사·번역 결과 (ko.json, ko.srt, en.json, en.srt)
+│     ├─ dub/                 더빙 결과 (say.json, en.wav, report.csv)
 │     ├─ runs/                2번 실행 결과 (실행마다 rt_<모델> 폴더)
 │     ├─ work/                중간 산출물 (확인용 이미지, 줄 위치, 시험용 장면)
 │     └─ meeting/             미팅에서 보여줄 자료 (00_README.md에 순서)
@@ -186,6 +190,36 @@ python ..\..\scripts\burn_subs.py --subs subs\en.srt --video runs\rt_prepared\ou
 | --size, --margin | 글자 크기, 화면 아래에서 띄우는 거리 (세로 720 화면 기준) |
 
 자막은 화면 아래 가운데, 슬라이드 아래 검은 띠에 놓인다.
+
+## 더빙: 영어 음성 입히기
+
+번역한 문장을 음성으로 합성해, 원래 그 말을 한 시각에 놓는다.
+음성 합성은 컴퓨터에서 직접 돌리는 모델(Kokoro)을 쓴다. API 키는 읽을 문장을 만드는 첫 단계에만 필요하다.
+
+```
+python ..\..\scripts\speech_text.py
+python ..\..\scripts\dub.py --end 200 --out out\check_en_dub.mp4
+python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
+```
+
+| 스크립트 | 하는 일 | 결과 |
+| --- | --- | --- |
+| speech_text.py | 숫자·기호가 있는 문장을 읽는 말로 바꾼다 (f_X(x) → f sub X of x). Claude API 사용 | dub/say.json |
+| dub.py | 문장마다 음성을 합성해 시간에 맞춰 놓고, 영상의 소리를 영어 음성으로 바꾼다 | out/out_en_dub.mp4, dub/en.wav, dub/report.csv |
+
+시간 맞추기: 다음 문장이 시작하기 전에 다 읽지 못하면 최대 1.35배까지 빠르게 읽는다. 그래도 넘치면 뒤 문장이 그만큼 밀리고, 말이 쉬는 곳에서 따라잡는다.
+자리가 없을 때 "Right?" 같은 아주 짧은 문장은 건너뛴다. 문장별 기록은 `dub/report.csv`에 남는다.
+
+| dub.py 옵션 | 뜻 |
+| --- | --- |
+| --video | 소리를 바꿀 영상 (기본 lecture01.mp4). 자막까지 넣은 영상은 out\out_en_subs.mp4 |
+| --start, --end | 처리할 구간(초). 빼면 영상 전체 |
+| --voice | 목소리 이름 (기본 am_michael) |
+| --bg 0.15 | 원래 소리를 작게 깔아 둔다 (기본 0: 영어 음성만) |
+
+처음 실행할 때 음성 합성 모델(약 350MB)을 사용자 폴더의 `.cache\kokoro-onnx`에 내려받는다.
+합성한 문장은 `work\dub`에 남아, 다시 실행하면 이미 만든 문장은 다시 합성하지 않는다.
+47분 영상(영어 음성 30분)을 CPU 2코어에서 합성하는 데 29분이 걸렸다.
 
 ## 새 차시 추가
 

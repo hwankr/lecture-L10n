@@ -3,3 +3,5 @@ numpy
 pillow
 anthropic
 faster-whisper
+kokoro-onnx
+soundfile
