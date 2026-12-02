@@ -7,9 +7,11 @@
     python ..\\..\\scripts\\move_ink.py --start 15 --end 120 --delay 4       학생 화면을 4초 늦춰 내보내는 경우
     python ..\\..\\scripts\\move_ink.py --start 15 --end 120 --compare 4     비교 영상 (원본 / 제자리 / 옮김 / 옮김 + 4초 지연)
     ... --stills 78.5,119                                                  그 시각의 비교 그림도 저장
+    python ..\\..\\scripts\\move_ink.py --delay 4 --pairs-live                 짝 목록을 수업 중에 만드는 경우 (전체)
 
 필요한 것: lecture01.mp4, pages_ko\\, prepared_en\\, ink\\events.json (ink_events.py 결과), align\\page_XX.json (align_phrases.py 결과)
 결과: out\\out_en_ink.mp4 (--compare이면 out\\compare_ink.mp4), out\\ink_still_MMSS.jpg, out\\move_ink_report.csv (획마다 언제 옮겨졌는지)
+      --pairs-live이면 이름에 _live가 붙는다 (out_en_ink_live.mp4, compare_ink_live.mp4, ink_still_live_MMSS.jpg, move_ink_report_live.csv)
 
 옮기는 방법:
     획 아래의 한국어 구 → 대응표의 영어 구. 획의 가운데 선(뼈대)을 한국어 구의 가로 범위에서 영어 구의 가로 범위로 옮기고,
@@ -20,6 +22,14 @@
 
 실시간 조건: 획의 대상이 정해진 시각(events.json의 decided) 전에는 그 획이 어디로 갈지 모르므로 제자리에 그리고, 정해지면 옮긴다.
     --delay 초만큼 학생 화면을 늦춰 내보내면, 그 사이에 대상이 정해진 획은 처음부터 영어 자리에 그려진다.
+
+짝 목록을 수업 중에 만드는 경우 (--pairs-live): 영문 화면은 미리 만들어 두고, 짝 목록(make_pairs.py)은 페이지가 처음 뜬 순간 요청한다고 본다.
+    응답이 오고 대응표가 만들어질 때까지 그 페이지의 필기는 제자리에 그리고, 준비되면 옮긴다. 다시 본 페이지는 만들어 둔 것을 바로 쓴다.
+    이 스크립트는 API를 부르지 않는다. make_pairs.py를 실행했을 때 기록된 응답 시간(--pairs-log 폴더의 page_XX.json의 seconds)을 쓰고,
+    그때 받은 짝으로 만든 대응표를 --align-live 로 주면 수업 중 화면에는 그 대응표를 쓴다. 예:
+        python ..\\..\\scripts\\screen\\make_pairs.py --redo --align work\\pairs_live\\align_spec.json --work work\\pairs_live
+        python ..\\..\\scripts\\screen\\align_phrases.py --align work\\pairs_live\\align_spec.json --out work\\pairs_live\\align
+        python ..\\..\\scripts\\move_ink.py --delay 4 --pairs-live --pairs-log work\\pairs_live --align-live work\\pairs_live\\align
 """
 import argparse
 import base64
@@ -42,6 +52,7 @@ PAD = 10                      # 구의 양 끝 밖으로 나간 필기는 이만
 MOVE_KINDS = ("ko", "mixed")  # ink_events.py의 분류 중 옮길 대상
 PEN = (201, 92, 43)           # 펜 색(BGR). 영상에서 필기 색을 재면 그 값으로 바꾼다
 BRIDGE = 7                    # 필기가 검은 글자를 지나며 끊긴 틈을 이 크기까지 이어서 뼈대를 만든다
+PAIRS_LOCAL_SEC = 1.0         # 짝 목록을 받은 뒤 대응표를 만드는 시간(초). align_phrases.py 한 페이지 실측 0.8초 이하
 
 
 def imread_any(path):
@@ -158,22 +169,30 @@ def plan_stroke(e, pairs, size):
 
 
 class PageInk:
-    def __init__(self, no, ko, en, align, events):
+    def __init__(self, no, ko, en, align, events, align_live=None):
         self.no, self.en = no, en.astype(np.float32)
         self.blue = cv2.dilate(blue_mask(ko), np.ones((7, 7), np.uint8))
         # 남색 제목 글자는 압축 잡음으로 파랗게 깜빡이므로 필기로 보지 않는다 (ink_events.py와 같은 기준)
         navy = cv2.inRange(cv2.cvtColor(ko, cv2.COLOR_BGR2HSV), (95, 50, 40), (140, 255, 255))
         self.blue |= cv2.dilate(navy, np.ones((3, 3), np.uint8))
-        self.plans, self.targets, self.pen_w = [], {}, 3
+        self.enter, self.wait, self.ready = 0.0, None, 0.0   # --pairs-live: 처음 뜬 시각, 짝이 준비되기까지 걸린 시간, 준비된 시각
+        self.plans, self.targets = self.plan(align, events, en.shape[:2])
+        # 수업 중에 받은 짝으로 만든 대응표가 따로 있으면 수업 중 화면에는 그것을 쓴다
+        self.live_plans, self.live_targets = self.plan(align_live, events, en.shape[:2]) if align_live is not None else (self.plans, self.targets)
+        widths = [p["width"] for p in self.plans or self.live_plans]
+        self.pen_w = int(np.clip(round(float(np.median(widths))), 2, 6)) if widths else 3
+
+    def plan(self, align, events, size):
+        """대응표 하나로 옮길 획의 계획과, 획마다 옮겨 갈 짝을 만든다."""
+        plans, targets = [], {}
         if align is not None:
             pair_by_id = {p["id"]: p for pa in align["paras"] for p in pa["pairs"]}
-            for r in align_phrases.strokes_on_pairs(events, no, align["paras"]):
+            for r in align_phrases.strokes_on_pairs(events, self.no, align["paras"]):
                 if r["move"] and r["pairs"] and not r["drawing"]:   # 글자를 지나간 큰 그림·글씨는 제자리에 둔다
                     e = next(q for q in events if q["id"] == r["stroke"])
-                    self.plans.append(plan_stroke(e, [pair_by_id[i] for i in r["pairs"]], en.shape[:2]))
-                    self.targets[e["id"]] = r
-            if self.plans:
-                self.pen_w = int(np.clip(round(float(np.median([p["width"] for p in self.plans]))), 2, 6))
+                    plans.append(plan_stroke(e, [pair_by_id[i] for i in r["pairs"]], size))
+                    targets[e["id"]] = r
+        return plans, targets
 
     def alpha(self, crop):
         """이 프레임의 필기(파란 펜)를 얹을 진하기. realtime_sim.py와 같은 방식."""
@@ -182,10 +201,12 @@ class PageInk:
         ink = cv2.dilate(cv2.morphologyEx(ink, cv2.MORPH_CLOSE, k3), k3)
         return cv2.GaussianBlur(ink, (3, 3), 0).astype(np.float32) / 255.0
 
-    def compose(self, crop, a, t, delay, move=True):
-        """영문 화면 위에 필기를 얹는다. move=False면 모두 제자리(3차 미팅의 방식)."""
+    def compose(self, crop, a, t, delay, move=True, live=False):
+        """영문 화면 위에 필기를 얹는다. move=False면 모두 제자리(3차 미팅의 방식). live=True면 짝이 준비된 뒤에만 옮긴다."""
         H, W = a.shape
-        moved = [p for p in self.plans if move and p["decided"] <= t + delay and p["t0"] - 0.5 <= t and (p["erased"] is None or t <= p["erased"] + 0.5)]
+        ready = self.ready if live else 0.0
+        moved = [p for p in (self.live_plans if live else self.plans)
+                 if move and max(p["decided"], ready) <= t + delay and p["t0"] - 0.5 <= t and (p["erased"] is None or t <= p["erased"] + 0.5)]
         keep = a
         if moved:
             gone = np.zeros(a.shape, bool)
@@ -219,6 +240,15 @@ class PageInk:
         return np.clip(out, 0, 255).astype(np.uint8)
 
 
+def pairs_status(pg, t, delay):
+    """--pairs-live: 이 프레임이 학생 화면에 나갈 때 짝 목록이 어떤 상태인지. 화면을 delay초 늦춰 내보내므로 그때의 실제 시각은 t + delay."""
+    if pg is None or pg.wait is None: return ""
+    now = t + delay
+    if now < pg.ready: return f"finding phrase pairs for this page... {max(0.0, now - pg.enter):.0f} s"
+    if now < pg.ready + 5: return f"phrase pairs ready ({pg.wait:.0f} s after the page appeared)"
+    return ""
+
+
 def labeled(img, text):
     bar = np.full((26, img.shape[1], 3), 245, np.uint8)
     cv2.putText(bar, text, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (30, 30, 30), 1, cv2.LINE_AA)
@@ -235,7 +265,11 @@ def main():
     ap.add_argument("--delay", type=float, default=0.0, help="학생 화면을 늦춰 내보내는 시간(초). 이 안에 대상이 정해진 획은 처음부터 영어 자리에 그려진다")
     ap.add_argument("--compare", type=float, default=None, metavar="초", help="비교 영상을 만든다: 원본 / 제자리 / 옮김(지연 없음) / 옮김(이 값만큼 지연)")
     ap.add_argument("--stills", default="", help="비교 그림을 저장할 시각(초)을 쉼표로 구분")
-    ap.add_argument("--out", default=None, help="결과 영상 (기본 out/out_en_ink.mp4, --compare이면 out/compare_ink.mp4)")
+    ap.add_argument("--pairs-live", action="store_true", help="짝 목록을 수업 중에 만드는 경우. 페이지가 처음 뜬 순간 요청하고, 준비될 때까지 그 페이지의 필기는 제자리에 둔다")
+    ap.add_argument("--pairs-log", default="work/pairs", help="--pairs-live: make_pairs.py가 남긴 기록 폴더 (page_XX.json의 seconds를 응답 시간으로 쓴다)")
+    ap.add_argument("--pairs-sec", type=float, default=None, help="--pairs-live: 기록이 없는 페이지의 응답 시간(초). 기본: 기록 중 가장 긴 값")
+    ap.add_argument("--align-live", default=None, help="--pairs-live: 수업 중에 받은 짝으로 만든 대응표 폴더. 빼면 --align과 같은 대응표를 쓴다")
+    ap.add_argument("--out", default=None, help="결과 영상 (기본 out/out_en_ink.mp4, --compare이면 out/compare_ink.mp4. --pairs-live이면 이름 끝에 _live)")
     args = ap.parse_args()
 
     data = json.load(open(args.events, encoding="utf-8"))
@@ -246,9 +280,29 @@ def main():
         enf, af = Path(args.pages_en) / f.name, Path(args.align) / (f.stem + ".json")
         if not enf.exists(): continue
         align = json.load(open(af, encoding="utf-8")) if af.exists() else None
-        pages[no] = PageInk(no, imread_any(f), imread_any(enf), align, events)
+        lf = Path(args.align_live) / (f.stem + ".json") if args.pairs_live and args.align_live else None
+        pages[no] = PageInk(no, imread_any(f), imread_any(enf), align, events, json.load(open(lf, encoding="utf-8")) if lf and lf.exists() else None)
     print("대응표가 있는 페이지:", [no for no, p in pages.items() if p.plans] or "없음",
           "| 옮길 획:", sum(len(p.plans) for p in pages.values()))
+    live = args.pairs_live
+    live_dir = Path(args.align_live or args.align)
+    if live and args.align_live:
+        print(f"수업 중에 받은 짝의 대응표({args.align_live})로 옮길 획:", sum(len(p.live_plans) for p in pages.values()))
+    if live:   # 페이지마다 짝이 준비되는 시각 = 처음 뜬 시각 + 기록된 응답 시간 + 대응표 만드는 시간
+        secs = {}
+        for f in sorted(Path(args.pairs_log).glob("page_*.json")):
+            sec = json.load(open(f, encoding="utf-8")).get("seconds")
+            if sec is not None: secs[int(re.findall(r"\d+", f.stem)[-1])] = float(sec)
+        fallback = args.pairs_sec if args.pairs_sec is not None else max(secs.values(), default=None)
+        if fallback is None:
+            raise SystemExit(f"{args.pairs_log} 에 응답 시간 기록이 없습니다. --pairs-sec 로 응답 시간을 정해 주세요.")
+        print("짝 목록을 수업 중에 만드는 경우 (페이지가 처음 뜬 시각 → 짝이 준비된 시각):")
+        for no, pg in sorted(pages.items()):
+            if not (live_dir / f"page_{no:02d}.json").exists(): continue
+            pg.enter = min(v["start"] for v in visits if v["page"] == no)
+            pg.wait = secs.get(no, fallback) + PAIRS_LOCAL_SEC
+            pg.ready = pg.enter + pg.wait
+            print(f"  {no}페이지: {pg.enter:.1f}초 → {pg.ready:.1f}초 ({pg.wait:.1f}초" + ("" if no in secs else ", 기록이 없어 가정한 값") + ")")
 
     cap = cv2.VideoCapture(args.video)
     if not cap.isOpened():
@@ -259,7 +313,8 @@ def main():
         cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, args.start - 2) * 1000)
     x, y, w, h = RECT
     cmp_delay = args.compare
-    out_path = Path(args.out or ("out/compare_ink.mp4" if cmp_delay is not None else "out/out_en_ink.mp4"))
+    tag = "_live" if live else ""
+    out_path = Path(args.out or (f"out/compare_ink{tag}.mp4" if cmp_delay is not None else f"out/out_en_ink{tag}.mp4"))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = str(out_path.with_suffix("")) + "_video_only.mp4"
     out_size = (2 * w, 2 * (h + 26)) if cmp_delay is not None else size
@@ -269,6 +324,12 @@ def main():
     first_t, count, pen_done = None, 0, False
 
     def panels(crop, pg, a, t, d):
+        if live:   # 아래 두 화면: 짝을 수업 전에 만들어 둔 경우 / 수업 중에 만드는 경우
+            st = pairs_status(pg, t, d)
+            return [labeled(crop, "original (Korean screen)"),
+                    labeled(pg.compose(crop, a, t, 0, move=False), "English screen, ink kept in place"),
+                    labeled(pg.compose(crop, a, t, d), f"ink moved, pairs prepared before class ({d:g} s screen delay)"),
+                    labeled(pg.compose(crop, a, t, d, live=True), f"ink moved, pairs made in class ({d:g} s screen delay)" + (f" | {st}" if st else ""))]
         return [labeled(crop, "original (Korean screen)"),
                 labeled(pg.compose(crop, a, t, 0, move=False), "English screen, ink kept in place"),
                 labeled(pg.compose(crop, a, t, 0), "English screen, ink moved (no delay)"),
@@ -294,10 +355,12 @@ def main():
                     PEN = tuple(float(v) for v in np.median(crop[core], axis=0)); pen_done = True
             img4 = panels(crop, pg, a, t, still_delay) if cmp_delay is not None or (stills and t >= stills[0]) else None
             if cmp_delay is None:
-                frame[y:y + h, x:x + w] = pg.compose(crop, a, t, args.delay)
+                frame[y:y + h, x:x + w] = pg.compose(crop, a, t, args.delay, live=live)
+                if live and pairs_status(pg, t, args.delay):   # 슬라이드 위 빈 띠에 짝 목록의 상태를 적는다
+                    cv2.putText(frame, pairs_status(pg, t, args.delay), (x + 2, y - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (210, 210, 210), 1, cv2.LINE_AA)
         if stills and t >= stills[0] and img4 is not None:
             grid = np.vstack([np.hstack(img4[:2]), np.hstack(img4[2:])])
-            name = out_path.parent / f"ink_still_{int(stills[0]) // 60:02d}{int(stills[0]) % 60:02d}.jpg"
+            name = out_path.parent / f"ink_still{tag}_{int(stills[0]) // 60:02d}{int(stills[0]) % 60:02d}.jpg"
             cv2.imencode(".jpg", grid, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tofile(str(name))
             print(f"  비교 그림 → {name}")
             stills.pop(0)
@@ -312,22 +375,28 @@ def main():
     t_end = first_t + count / fps
 
     # 획마다 언제 옮겨졌는지
-    rows = []
+    rows, gone = [], []
     for pg in pages.values():
-        for p in pg.plans:
+        for p in (pg.live_plans if live else pg.plans):
             if not (first_t <= p["t0"] < t_end): continue
-            r = pg.targets[p["id"]]
-            rows.append({"stroke": p["id"], "page": pg.no, "start": f"{p['t0']:.2f}", "decided": f"{p['decided']:.2f}",
-                         "in_place_sec": f"{max(0.0, p['decided'] - p['t0']):.2f}", "pieces": p["units"], "ko": r["ko"], "en": r["en"]})
-    rep = out_path.parent / "move_ink_report.csv"
+            r = (pg.live_targets if live else pg.targets)[p["id"]]
+            go = max(p["decided"], pg.ready) if live else p["decided"]     # 이 획을 옮길 수 있게 된 시각
+            row = {"stroke": p["id"], "page": pg.no, "start": f"{p['t0']:.2f}", "decided": f"{p['decided']:.2f}"}
+            if live: row["pairs_ready"] = f"{pg.ready:.2f}"
+            row.update({"in_place_sec": f"{max(0.0, go - p['t0']):.2f}", "pieces": p["units"], "ko": r["ko"], "en": r["en"]})
+            rows.append(row); gone.append(p["erased"] if p["erased"] is not None else 1e9)
+    rep = out_path.parent / f"move_ink_report{tag}.csv"
     with open(rep, "w", newline="", encoding="utf-8-sig") as f:
-        wr = csv.DictWriter(f, fieldnames=["stroke", "page", "start", "decided", "in_place_sec", "pieces", "ko", "en"]); wr.writeheader(); wr.writerows(rows)
+        wr = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else ["stroke"]); wr.writeheader(); wr.writerows(rows)
     print(f"구간 {first_t:.0f}~{t_end:.0f}초, 프레임 {count}장, 옮긴 획 {len(rows)}개")
     if rows:
-        wait = np.array([float(r["in_place_sec"]) for r in rows])
+        wait = np.array([float(r["in_place_sec"]) for r in rows]); t0s = np.array([float(r["start"]) for r in rows]); gone = np.array(gone)
         print(f"  지연 없음: 획을 그리기 시작해서 영어 자리로 옮겨지기까지 평균 {wait.mean():.1f}초, 최대 {wait.max():.1f}초 (그동안은 제자리에 보임)")
         for d in sorted({v for v in (args.delay, cmp_delay) if v}):
-            print(f"  화면 {d:g}초 지연: {int((wait <= d).sum())}개가 처음부터 영어 자리에 그려지고, {int((wait > d).sum())}개는 제자리에 보였다가 옮겨짐")
+            first = wait <= d
+            never = ~first & (t0s + wait - d >= gone)      # 옮길 수 있게 되기 전에 지워진 획
+            print(f"  화면 {d:g}초 지연: {int(first.sum())}개가 처음부터 영어 자리에 그려지고, {int((~first & ~never).sum())}개는 제자리에 보였다가 옮겨짐"
+                  + (f", {int(never.sum())}개는 옮겨지기 전에 지워짐" if never.any() else ""))
 
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", tmp, "-ss", f"{first_t:.3f}", "-t", f"{count / fps:.3f}", "-i", args.video,
                     "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", str(out_path)], check=True)

@@ -10,7 +10,7 @@
 | 과제 | 폴더 | 상태 |
 | --- | --- | --- |
 | 1. 번역 음성·자막 입히기 | 1_subtitles | 전사, 영어 번역, 자막 입히기, 더빙 완료 |
-| 2. 강의 내용에 맞춘 필기 입히기 | 2_ink | 필기 이벤트 표, 짝 목록, 대응표, 옮겨 그리기 완료 (2~9페이지, 47분 전체) |
+| 2. 강의 내용에 맞춘 필기 입히기 | 2_ink | 필기 이벤트 표, 짝 목록, 대응표, 옮겨 그리기 완료 (2~9페이지, 47분 전체). 짝 목록을 수업 중에 받는 경우도 만듦 |
 
 ## 1. 번역 음성·자막 입히기 (1_subtitles)
 
@@ -118,6 +118,8 @@ python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
 
 `ink_still_0159.jpg`, `ink_still_1803.jpg`, `ink_still_3317.jpg`: 같은 비교를 한 장면으로 본 것 (2·7·8페이지).
 
+`compare_ink_live_p7.mp4` (47초), `out_en_ink_live.mp4` (47분 38초): 짝 목록을 수업 전에 준비하지 않고 수업 중에 API로 받는 경우. 아래 "짝 목록을 수업 중에 받는 경우"에 설명이 있다.
+
 ### 결과
 
 - 필기 분류 (890획): 영어로 다시 쓰인 줄 위에 있어 옮길 대상인 것 237획(26.6%), 수식 위나 빈 곳에 있어 그대로 두면 되는 것 653획(73.4%)
@@ -134,6 +136,20 @@ python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
 | 3초 | 86% |
 | 4초 | 96% |
 | 5초 | 99% |
+
+### 짝 목록을 수업 중에 받는 경우
+
+영문 화면은 미리 만들어 두고, 짝 목록은 페이지가 처음 뜬 순간 Claude API에 요청한다. 응답이 올 때까지 그 페이지의 필기는 제자리에 두고, 오면 옮긴다.
+
+| 짝 목록 | 옮긴 획 | 처음부터 영어 자리에 그려지는 획 (화면 지연 4초) |
+| --- | --- | --- |
+| 수업 전에 준비 | 217 | 209 (96%) |
+| 수업 중에 API로 받음 | 216 | 204 (94%) |
+
+- 실제 호출: 2~9페이지에 요청 10번 (Claude Opus 5.5, 입력 47,599 토큰, 출력 14,377 토큰). 응답 시간은 페이지당 6~28초이고, 받은 짝은 고치지 않고 그대로 썼다
+- 짝이 필기보다 늦게 온 페이지는 7페이지뿐이다 (29초). 첫 필기 4획이 최대 19초 동안 제자리에 있다가 옮겨진다. 나머지 페이지는 첫 필기 전에 짝이 준비됐다
+- 요청은 영상 처리 도중이 아니라 페이지별로 먼저 보냈고, 그때 걸린 시간을 "페이지가 뜬 시각 + 응답 시간"으로 넣어 합성했다
+- `compare_ink_live_p7.mp4`: 아래 왼쪽이 수업 전에 준비한 경우, 아래 오른쪽이 수업 중에 받은 경우. 짝을 찾는 중인지 준비됐는지가 화면 이름표에 표시된다
 
 ### 정한 것
 
@@ -162,6 +178,11 @@ python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
 | result/align/check/page_XX.jpg | 대응표 확인용 그림. 위는 한국어 화면, 아래는 영문 화면이고 같은 번호·같은 색이 한 짝 |
 | result/move_ink_report.csv | 옮긴 획마다 제자리에 보인 시간 |
 | result/check_ink_p02.jpg | 필기 분류 확인용 그림 (2페이지) |
+| out_en_ink_live.mp4 | 영문 화면 + 옮긴 필기, 짝 목록을 수업 중에 받는 경우 (전체, 화면 지연 4초) |
+| compare_ink_live_p2.mp4, compare_ink_live_p7.mp4 | 수업 전에 준비한 경우와 수업 중에 받은 경우의 비교 영상 (00:12~00:52, 16:15~17:02) |
+| ink_still_live_1643.jpg, ink_still_live_1648.jpg | 7페이지에서 짝이 오기 전과 온 뒤의 장면 |
+| result/pairs_live/ | 수업 중에 받은 짝 목록(align_spec.json), 페이지별 응답과 걸린 시간(page_XX.json), 그 짝으로 만든 대응표(align/) |
+| result/move_ink_report_live.csv | 위 경우에 획마다 짝이 준비된 시각과 제자리에 보인 시간 |
 
 ### 실행 순서 (lessons\w01-1 에서)
 
@@ -174,3 +195,11 @@ python ..\..\scripts\move_ink.py --start 985 --end 1086 --compare 4 --stills 108
 ```
 
 API 키는 `make_pairs.py`에만 필요하다.
+
+짝 목록을 수업 중에 받는 경우는 짝을 따로 받아서 쓴다.
+
+```
+python ..\..\scripts\screen\make_pairs.py --redo --align work\pairs_live\align_spec.json --work work\pairs_live
+python ..\..\scripts\screen\align_phrases.py --align work\pairs_live\align_spec.json --out work\pairs_live\align
+python ..\..\scripts\move_ink.py --delay 4 --pairs-live --pairs-log work\pairs_live --align-live work\pairs_live\align
+```

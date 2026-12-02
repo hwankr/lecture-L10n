@@ -348,6 +348,7 @@ python ..\..\scripts\move_ink.py --delay 4
 python ..\..\scripts\move_ink.py --start 15 --end 120 --out out\out_en_ink_p2.mp4
 python ..\..\scripts\move_ink.py --start 15 --end 120 --delay 4 --out out\out_en_ink_p2_delay4.mp4
 python ..\..\scripts\move_ink.py --start 15 --end 120 --compare 4 --stills 79,119 --out out\compare_ink_p2.mp4
+python ..\..\scripts\move_ink.py --delay 4 --pairs-live
 ```
 
 | 옵션 | 뜻 |
@@ -356,6 +357,10 @@ python ..\..\scripts\move_ink.py --start 15 --end 120 --compare 4 --stills 79,11
 | --delay | 학생 화면을 늦춰 내보내는 시간(초). 이 안에 대상이 정해진 획은 처음부터 영어 자리에 그려진다 |
 | --compare 초 | 비교 영상을 만든다. 왼쪽 위 원본, 오른쪽 위 제자리(3번 방식), 왼쪽 아래 옮김(지연 없음), 오른쪽 아래 옮김(그 초만큼 지연) |
 | --stills | 비교 그림을 저장할 시각(초)을 쉼표로 구분. `out\ink_still_MMSS.jpg` |
+| --pairs-live | 짝 목록을 수업 중에 만드는 경우로 합성한다 (아래 설명). 결과 파일 이름에 `_live`가 붙는다 |
+| --pairs-log | --pairs-live에서 응답 시간을 읽을 `make_pairs.py` 기록 폴더 (기본 work\pairs) |
+| --pairs-sec | --pairs-live에서 기록이 없는 페이지의 응답 시간(초). 기본은 기록 중 가장 긴 값 |
+| --align-live | --pairs-live에서 수업 중에 받은 짝으로 만든 대응표 폴더. 빼면 `align`의 대응표를 그대로 쓴다 |
 | --out | 결과 영상 (기본 out\out_en_ink.mp4, --compare이면 out\compare_ink.mp4) |
 
 옮기는 방법:
@@ -368,6 +373,19 @@ python ..\..\scripts\move_ink.py --start 15 --end 120 --compare 4 --stills 79,11
 
 실시간 조건: 획이 어디로 갈지는 그 획이 끝나고 0.8초가 지나야 정해진다(`events.json`의 `decided`). 그 전에는 제자리에 그리고, 정해지면 옮긴다.
 `--delay`만큼 화면을 늦춰 내보내면 그 사이에 정해진 획은 처음부터 영어 자리에 그려진다. `out\move_ink_report.csv`에 획마다 제자리에 보인 시간이 남는다.
+
+짝 목록을 수업 중에 만드는 경우(`--pairs-live`): 영문 화면은 미리 만들어 두고, 짝 목록은 페이지가 처음 뜬 순간 요청한다고 본다.
+응답이 오고 대응표가 만들어질 때까지 그 페이지의 필기는 제자리에 그리고, 준비되면 옮긴다. 다시 본 페이지는 만들어 둔 것을 바로 쓴다.
+이 스크립트가 API를 부르지는 않는다. `make_pairs.py`를 실제로 실행해 받은 짝과 그때 걸린 시간(기록의 `seconds`, 여기에 대응표 만드는 시간 1초를 더한다)을 쓴다.
+사람이 고친 `align_spec.json`과 섞이지 않게 따로 받아서 쓴다.
+
+```
+python ..\..\scripts\screen\make_pairs.py --redo --align work\pairs_live\align_spec.json --work work\pairs_live
+python ..\..\scripts\screen\align_phrases.py --align work\pairs_live\align_spec.json --out work\pairs_live\align
+python ..\..\scripts\move_ink.py --delay 4 --pairs-live --pairs-log work\pairs_live --align-live work\pairs_live\align
+```
+
+`--compare`와 함께 쓰면 아래 두 화면이 짝을 수업 전에 만들어 둔 경우(`align`)와 수업 중에 받은 경우(`--align-live`)가 된다.
 
 - 한 획이 동그라미와 밑줄을 함께 그린 경우는 구마다 조각으로 나뉘어 동그라미가 끊길 수 있다.
 - 구의 양 끝 밖으로 10픽셀보다 더 나간 필기는 옮기면서 잘린다.
