@@ -9,14 +9,14 @@
     python ..\\..\\scripts\\speech_text.py
     python ..\\..\\scripts\\speech_text.py --show-prompt     API를 부르지 않고, 보낼 내용만 출력
 
-필요한 것: subs\\en.json (translate_subs.py 결과), pip install anthropic, 환경변수 ANTHROPIC_API_KEY
+필요한 것: subs\\en.json (translate_subs.py 결과), pip install anthropic
+           API 키는 프로젝트 폴더의 .env 파일에 적는다 (LECTURE_L10N_API_KEY=키)
 결과: dub\\say.json   문장 번호별 읽을 문장 (바꾼 문장만 들어 있다)
 
 중간에 멈춰도 다시 실행하면 끝난 문장은 건너뛴다. (처음부터 다시 하려면 --redo)
 """
 import argparse
 import json
-import os
 import re
 import sys
 import time
@@ -100,8 +100,6 @@ def main():
     todo = [u for u in targets if str(u["id"]) not in say]
     if not todo:
         print("바꿀 문장이 모두 준비되어 있습니다.")
-    elif not os.environ.get("ANTHROPIC_API_KEY"):
-        raise SystemExit("환경변수 ANTHROPIC_API_KEY가 없습니다. PowerShell: $env:ANTHROPIC_API_KEY = \"키\"")
     else:
         translator = ClaudeTranslator(args.model, args.effort)
         queue = [(todo[k:k + BATCH], 0) for k in range(0, len(todo), BATCH)]   # (문장들, 다시 요청한 횟수)

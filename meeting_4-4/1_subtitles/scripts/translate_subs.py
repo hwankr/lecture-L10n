@@ -2,12 +2,12 @@
 전사 결과(subs\\ko.json)를 영어로 번역해 영어 자막을 만든다.
 
 사용법 (차시 폴더에서):
-    $env:ANTHROPIC_API_KEY = "키"
     python ..\\..\\scripts\\translate_subs.py --limit 30        앞의 30문장만 (동작 확인)
     python ..\\..\\scripts\\translate_subs.py                   전체
     python ..\\..\\scripts\\translate_subs.py --show-prompt     API를 부르지 않고, 보낼 내용만 출력
 
-필요한 것: subs\\ko.json (transcribe.py 결과), pip install anthropic, 환경변수 ANTHROPIC_API_KEY
+필요한 것: subs\\ko.json (transcribe.py 결과), pip install anthropic
+           API 키는 프로젝트 폴더의 .env 파일에 적는다 (LECTURE_L10N_API_KEY=키)
            screen_spec.json, timeline.csv, terms_ko.txt가 있으면 번역의 참고 자료로 함께 보낸다 (없어도 된다).
 결과: subs\\en.json   문장별 시각, 한국어 원문, 영어 번역, 모델이 확신하지 못한 곳의 메모
       subs\\en.srt    영어 자막
@@ -21,11 +21,12 @@ import argparse
 import csv
 import json
 import math
-import os
 import re
 import sys
 import time
 from pathlib import Path
+
+from apikey import require_key   # 같은 scripts 폴더
 
 BATCH = 20            # 한 번에 번역을 요청하는 문장 수
 BEFORE, AFTER = 5, 2  # 문맥으로 함께 보내는 앞뒤 문장 수 (번역 대상은 아님)
@@ -185,7 +186,7 @@ class TooLong(Exception):
 class ClaudeTranslator:
     def __init__(self, model, effort=None):
         import anthropic
-        self.client = anthropic.Anthropic()   # ANTHROPIC_API_KEY 환경변수 사용
+        self.client = anthropic.Anthropic(api_key=require_key())   # 키는 프로젝트 폴더의 .env에서 읽는다
         self.model = model
         # effort: 답하기 전에 생각하는 양. 지정하지 않으면 모델 기본값
         self.extra = {"output_config": {"effort": effort}} if effort else {}
@@ -343,8 +344,6 @@ def main():
 
     took = 0.0
     if any(not u.get("en") for u in units):
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            raise SystemExit("환경변수 ANTHROPIC_API_KEY가 없습니다. PowerShell: $env:ANTHROPIC_API_KEY = \"키\"")
         translator = ClaudeTranslator(args.model, args.effort)
         took = translate_all(units, translator, system, timeline, save)
         usage["input_tokens"] += translator.input_tokens

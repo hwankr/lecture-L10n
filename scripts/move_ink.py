@@ -1,0 +1,339 @@
+"""
+필기 옮겨 그리기: 한글 단어에 친 필기를 영문 화면의 맞는 영어 구 자리로 옮겨 그린다.
+(4/4 미팅 2번의 셋째 단계. 필기 이벤트 표와 대응표를 써서 실제로 옮긴 화면을 만든다.)
+
+사용법 (차시 폴더에서):
+    python ..\\..\\scripts\\move_ink.py --start 15 --end 120                 2페이지 구간. 영문 화면 + 옮긴 필기
+    python ..\\..\\scripts\\move_ink.py --start 15 --end 120 --delay 4       학생 화면을 4초 늦춰 내보내는 경우
+    python ..\\..\\scripts\\move_ink.py --start 15 --end 120 --compare 4     비교 영상 (원본 / 제자리 / 옮김 / 옮김 + 4초 지연)
+    ... --stills 78.5,119                                                  그 시각의 비교 그림도 저장
+
+필요한 것: lecture01.mp4, pages_ko\\, prepared_en\\, ink\\events.json (ink_events.py 결과), align\\page_XX.json (align_phrases.py 결과)
+결과: out\\out_en_ink.mp4 (--compare이면 out\\compare_ink.mp4), out\\ink_still_MMSS.jpg, out\\move_ink_report.csv (획마다 언제 옮겨졌는지)
+
+옮기는 방법:
+    획 아래의 한국어 구 → 대응표의 영어 구. 획의 가운데 선(뼈대)을 한국어 구의 가로 범위에서 영어 구의 가로 범위로 옮기고,
+    옮긴 뼈대를 원래 펜 굵기로 다시 그린다 (영어 구가 더 길거나 짧아도 선 굵기가 변하지 않는다).
+    구의 양 끝 CAP픽셀은 그대로 두고 가운데만 늘이거나 줄여서, 동그라미의 옆선 모양이 변하지 않게 한다.
+    밑줄·글씨는 구마다 따로 옮긴다 (영어에서 떨어져 있으면 두 군데로 나뉜다). 동그라미는 끊지 않고 영어 구들을 한꺼번에 감싼다.
+    대응표에 없는 필기(수식 위, 빈 곳, 대응표가 없는 페이지)는 제자리에 그린다.
+
+실시간 조건: 획의 대상이 정해진 시각(events.json의 decided) 전에는 그 획이 어디로 갈지 모르므로 제자리에 그리고, 정해지면 옮긴다.
+    --delay 초만큼 학생 화면을 늦춰 내보내면, 그 사이에 대상이 정해진 획은 처음부터 영어 자리에 그려진다.
+"""
+import argparse
+import base64
+import csv
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).parent / "screen"))
+import align_phrases   # noqa: E402
+
+RECT = (376, 108, 893, 502)   # 영상 안 슬라이드 사각형: x, y, 너비, 높이
+CAP = 8                       # 구의 양 끝에서 이만큼은 늘이거나 줄이지 않는다 (동그라미 옆선 보존)
+PAD = 10                      # 구의 양 끝 밖으로 나간 필기는 이만큼까지만 함께 옮긴다
+MOVE_KINDS = ("ko", "mixed")  # ink_events.py의 분류 중 옮길 대상
+PEN = (201, 92, 43)           # 펜 색(BGR). 영상에서 필기 색을 재면 그 값으로 바꾼다
+BRIDGE = 7                    # 필기가 검은 글자를 지나며 끊긴 틈을 이 크기까지 이어서 뼈대를 만든다
+
+
+def imread_any(path):
+    return cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+
+
+def blue_mask(bgr):
+    return cv2.inRange(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV), (100, 90, 90), (130, 255, 255))
+
+
+def thin(mask):
+    """선의 가운데 한 픽셀만 남긴다 (Zhang-Suen 세선화). 획 하나 크기의 작은 그림에만 쓴다."""
+    img = np.pad(mask.astype(np.uint8), 1)
+    while True:
+        changed = False
+        for step in (0, 1):
+            p2, p3, p4, p5 = img[:-2, 1:-1], img[:-2, 2:], img[1:-1, 2:], img[2:, 2:]
+            p6, p7, p8, p9 = img[2:, 1:-1], img[2:, :-2], img[1:-1, :-2], img[:-2, :-2]
+            ring = [p2, p3, p4, p5, p6, p7, p8, p9, p2]
+            b = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9
+            a = sum(((ring[k] == 0) & (ring[k + 1] == 1)).astype(np.uint8) for k in range(8))
+            cond = ((p2 * p4 * p6 == 0) & (p4 * p6 * p8 == 0)) if step == 0 else ((p2 * p4 * p8 == 0) & (p2 * p6 * p8 == 0))
+            rem = (img[1:-1, 1:-1] == 1) & (b >= 2) & (b <= 6) & (a == 1) & cond
+            if rem.any():
+                img[1:-1, 1:-1][rem] = 0; changed = True
+        if not changed:
+            return img[1:-1, 1:-1].astype(bool)
+
+
+def line_hulls(boxes):
+    """같은 줄에 있는 상자들을 하나로 합친다 (동그라미가 감쌀 범위)."""
+    rows = []
+    for b in sorted(boxes, key=lambda q: (q[1], q[0])):
+        for r in rows:
+            if abs(r[1] - b[1]) < 6:
+                r[0], r[1], r[2], r[3] = min(r[0], b[0]), min(r[1], b[1]), max(r[2], b[2]), max(r[3], b[3]); break
+        else:
+            rows.append(list(b))
+    return rows
+
+
+def segments(K, E):
+    """한국어 상자들(K)의 가로축을 영어 상자들(E)의 가로축으로 옮기는 조각 목록.
+    조각 하나 = 한국어 상자 i의 [sx0, sx1) 구간을 영어 상자 j의 [dx0, dx1) 구간으로, 세로로 dy만큼."""
+    kw, ew = [b[2] - b[0] for b in K], [b[2] - b[0] for b in E]
+    Kt, Et = float(sum(kw)), float(sum(ew))
+    ck, ce = np.concatenate([[0.0], np.cumsum(kw)]), np.concatenate([[0.0], np.cumsum(ew)])
+    c = float(int(min(CAP, 0.25 * Kt, 0.25 * Et)))
+    kx, ex = ([0.0, c, Kt - c, Kt], [0.0, c, Et - c, Et]) if c >= 1 else ([0.0, Kt], [0.0, Et])
+    f = lambda a: float(np.interp(a, kx, ex))
+    finv = lambda b: float(np.interp(b, ex, kx))
+    cuts = sorted({round(float(v), 3) for v in list(ck) + kx + [finv(v) for v in ce]})
+    segs = []
+    for a, b in zip(cuts[:-1], cuts[1:]):
+        if b - a < 1e-6: continue
+        mid = (a + b) / 2
+        i = min(int(np.searchsorted(ck, mid, side="right")) - 1, len(K) - 1)
+        j = min(int(np.searchsorted(ce, f(mid), side="right")) - 1, len(E) - 1)
+        segs.append({"i": i, "j": j, "sx0": K[i][0] + a - ck[i], "sx1": K[i][0] + b - ck[i],
+                     "dx0": E[j][0] + f(a) - ce[j], "dx1": E[j][0] + f(b) - ce[j]})
+    # 구의 양 끝 밖으로 조금 나간 필기 (동그라미의 옆선, 밑줄의 끝)는 크기 그대로 옮긴다
+    segs.append({"i": 0, "j": 0, "sx0": K[0][0] - PAD, "sx1": K[0][0], "dx0": E[0][0] - PAD, "dx1": E[0][0]})
+    segs.append({"i": len(K) - 1, "j": len(E) - 1, "sx0": K[-1][2], "sx1": K[-1][2] + PAD, "dx0": E[-1][2], "dx1": E[-1][2] + PAD})
+    for s in segs:
+        k, e = K[s["i"]], E[s["j"]]
+        # 영어 글자의 기준선은 상자 아래에서 글자 크기의 0.22배 위, 한글 줄의 아래 끝은 기준선보다 0.11배 아래 (render_en.py의 배치)
+        s["dy"] = int(round((e[3] - k[3]) - 0.11 * (e[3] - e[1])))
+        for key in ("sx0", "sx1", "dx0", "dx1"):
+            s[key] = int(round(s[key]))
+    return [s for s in segs if s["sx1"] > s["sx0"] and s["dx1"] > s["dx0"]]
+
+
+def plan_stroke(e, pairs, size):
+    """획 하나를 어떻게 옮길지: 획의 픽셀을 가장 가까운 한국어 상자에 나눠 주고, 상자마다 옮길 조각을 만든다."""
+    H, W = size
+    x0, y0, x1, y1 = e["mask_box"]
+    m = cv2.imdecode(np.frombuffer(base64.b64decode(e["mask"]), np.uint8), cv2.IMREAD_GRAYSCALE) > 0
+    if e["shape"] == "circle":   # 동그라미는 끊지 않는다: 감싼 한국어 구 전체 → 영어 구 전체
+        units = [(line_hulls([b for p in pairs for b in p["ko_boxes"]]), line_hulls([b for p in pairs for b in p["en_boxes"]]))]
+    else:                        # 밑줄·글씨는 구마다 따로
+        units = [(p["ko_boxes"], p["en_boxes"]) for p in pairs]
+    kboxes = [(u, i, b) for u, (K, _) in enumerate(units) for i, b in enumerate(K)]
+    # 뼈대: 글자를 지나며 끊긴 틈을 이은 뒤 가운데 선만 남긴다
+    pad = BRIDGE
+    big = np.pad(m.astype(np.uint8), pad)
+    sk = thin(cv2.morphologyEx(big, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (BRIDGE, BRIDGE))))
+    ys, xs = np.nonzero(sk)
+    X, Y = xs + x0 - pad, ys + y0 - pad
+    ok = (X >= 0) & (X < W) & (Y >= 0) & (Y < H)
+    X, Y = X[ok], Y[ok]
+    best, bd = np.zeros(len(X), int), np.full(len(X), 1e9)
+    for n, (_, _, b) in enumerate(kboxes):
+        # 밑줄은 줄 아래에 그려지므로 상자의 아래쪽을 조금 넓혀서 잰다
+        d = np.hypot(np.maximum(np.maximum(b[0] - X, X - (b[2] - 1)), 0), np.maximum(np.maximum(b[1] - 4 - Y, Y - (b[3] + 8)), 0)) + 0.01 * n
+        sel = d < bd
+        best[sel], bd[sel] = n, d[sel]
+    full = np.zeros((H, W), np.uint8)
+    full[y0:y1, x0:x1][m] = 1
+    segs, parts = [], {}
+    for u, (K, E) in enumerate(units):
+        for s in segments(K, E):
+            n = next(k for k, (uu, ii, _) in enumerate(kboxes) if uu == u and ii == s["i"])
+            if n not in parts:                             # 이 한국어 상자에 속한 뼈대 픽셀
+                parts[n] = np.zeros((H, W), np.uint8)
+                parts[n][Y[best == n], X[best == n]] = 1
+            part = parts[n]
+            rows = np.nonzero(part[:, max(0, s["sx0"]):max(0, s["sx1"])].any(axis=1))[0]
+            if len(rows):
+                segs.append(dict(s, part=part, ry0=int(rows[0]), ry1=int(rows[-1]) + 1))
+    return {"id": e["id"], "t0": e["t0"], "decided": e["decided"], "erased": e["erased"], "segs": segs, "units": len(units),
+            "own": cv2.dilate(full, np.ones((3, 3), np.uint8)) > 0,       # 이 획의 픽셀 (가장자리 포함)
+            "near": cv2.dilate(full, np.ones((5, 5), np.uint8)) > 0,      # 제자리 그림에서 지울 범위
+            "width": m.sum() / max(1, len(X))}                            # 펜 굵기 = 넓이 / 뼈대 길이
+
+
+class PageInk:
+    def __init__(self, no, ko, en, align, events):
+        self.no, self.en = no, en.astype(np.float32)
+        self.blue = cv2.dilate(blue_mask(ko), np.ones((7, 7), np.uint8))
+        # 남색 제목 글자는 압축 잡음으로 파랗게 깜빡이므로 필기로 보지 않는다 (ink_events.py와 같은 기준)
+        navy = cv2.inRange(cv2.cvtColor(ko, cv2.COLOR_BGR2HSV), (95, 50, 40), (140, 255, 255))
+        self.blue |= cv2.dilate(navy, np.ones((3, 3), np.uint8))
+        self.plans, self.targets, self.pen_w = [], {}, 3
+        if align is not None:
+            pair_by_id = {p["id"]: p for pa in align["paras"] for p in pa["pairs"]}
+            for r in align_phrases.strokes_on_pairs(events, no, align["paras"]):
+                if r["move"] and r["pairs"] and not r["drawing"]:   # 글자를 지나간 큰 그림·글씨는 제자리에 둔다
+                    e = next(q for q in events if q["id"] == r["stroke"])
+                    self.plans.append(plan_stroke(e, [pair_by_id[i] for i in r["pairs"]], en.shape[:2]))
+                    self.targets[e["id"]] = r
+            if self.plans:
+                self.pen_w = int(np.clip(round(float(np.median([p["width"] for p in self.plans]))), 2, 6))
+
+    def alpha(self, crop):
+        """이 프레임의 필기(파란 펜)를 얹을 진하기. realtime_sim.py와 같은 방식."""
+        k3 = np.ones((3, 3), np.uint8)
+        ink = blue_mask(crop) & cv2.bitwise_not(self.blue)
+        ink = cv2.dilate(cv2.morphologyEx(ink, cv2.MORPH_CLOSE, k3), k3)
+        return cv2.GaussianBlur(ink, (3, 3), 0).astype(np.float32) / 255.0
+
+    def compose(self, crop, a, t, delay, move=True):
+        """영문 화면 위에 필기를 얹는다. move=False면 모두 제자리(3차 미팅의 방식)."""
+        H, W = a.shape
+        moved = [p for p in self.plans if move and p["decided"] <= t + delay and p["t0"] - 0.5 <= t and (p["erased"] is None or t <= p["erased"] + 0.5)]
+        keep = a
+        if moved:
+            gone = np.zeros(a.shape, bool)
+            for p in moved: gone |= p["near"]
+            keep = np.where(gone, 0.0, a).astype(np.float32)
+        out = self.en * (1 - keep[..., None]) + crop.astype(np.float32) * keep[..., None]
+        if moved:
+            ink = (a > 0.5).astype(np.uint8)
+            k9 = np.ones((9, 9), np.uint8)
+            mb = np.zeros(a.shape, np.uint8)         # 옮긴 뼈대
+            for p in moved:
+                seen = cv2.dilate(ink * p["own"], k9)   # 지금까지 그려진 부분 (글자에 가려 끊긴 틈은 이어 준다)
+                for s in p["segs"]:
+                    sx0, sx1 = max(0, s["sx0"]), min(W, s["sx1"])
+                    if sx1 <= sx0: continue
+                    src = (s["part"][s["ry0"]:s["ry1"], sx0:sx1] & seen[s["ry0"]:s["ry1"], sx0:sx1]).astype(np.float32)
+                    if not src.any(): continue
+                    wd = s["dx1"] - s["dx0"]
+                    if (sx0, sx1) != (s["sx0"], s["sx1"]):     # 화면 밖으로 잘린 만큼 옮길 폭도 줄인다
+                        wd = max(1, int(round(wd * (sx1 - sx0) / (s["sx1"] - s["sx0"]))))
+                    dst = src if wd == src.shape[1] else cv2.resize(src, (wd, src.shape[0]), interpolation=cv2.INTER_AREA if wd < src.shape[1] else cv2.INTER_LINEAR)
+                    dst = (dst > 0.2).astype(np.uint8)
+                    Y0, X0 = s["ry0"] + s["dy"], s["dx0"]
+                    ya, yb, xa, xb = max(0, Y0), min(H, Y0 + dst.shape[0]), max(0, X0), min(W, X0 + dst.shape[1])
+                    if yb > ya and xb > xa:
+                        mb[ya:yb, xa:xb] |= dst[ya - Y0:yb - Y0, xa - X0:xb - X0]
+            # 뼈대를 원래 펜 굵기로 다시 그린다
+            mb = cv2.dilate(mb, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (self.pen_w, self.pen_w)))
+            ma = cv2.GaussianBlur(mb * 255, (3, 3), 0).astype(np.float32) / 255.0
+            out = out * (1 - ma[..., None]) + np.array(PEN, np.float32) * ma[..., None]
+        return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def labeled(img, text):
+    bar = np.full((26, img.shape[1], 3), 245, np.uint8)
+    cv2.putText(bar, text, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (30, 30, 30), 1, cv2.LINE_AA)
+    return np.vstack([bar, img])
+
+
+def main():
+    global PEN
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--video", default="lecture01.mp4")
+    ap.add_argument("--pages-ko", default="pages_ko"); ap.add_argument("--pages-en", default="prepared_en")
+    ap.add_argument("--events", default="ink/events.json"); ap.add_argument("--align", default="align", help="대응표 폴더 (page_XX.json)")
+    ap.add_argument("--start", type=float, default=0.0); ap.add_argument("--end", type=float, default=None)
+    ap.add_argument("--delay", type=float, default=0.0, help="학생 화면을 늦춰 내보내는 시간(초). 이 안에 대상이 정해진 획은 처음부터 영어 자리에 그려진다")
+    ap.add_argument("--compare", type=float, default=None, metavar="초", help="비교 영상을 만든다: 원본 / 제자리 / 옮김(지연 없음) / 옮김(이 값만큼 지연)")
+    ap.add_argument("--stills", default="", help="비교 그림을 저장할 시각(초)을 쉼표로 구분")
+    ap.add_argument("--out", default=None, help="결과 영상 (기본 out/out_en_ink.mp4, --compare이면 out/compare_ink.mp4)")
+    args = ap.parse_args()
+
+    data = json.load(open(args.events, encoding="utf-8"))
+    events, visits = data["events"], data["visits"]
+    pages = {}
+    for f in sorted(Path(args.pages_ko).glob("page_*.png")):
+        no = int(re.findall(r"\d+", f.stem)[-1])
+        enf, af = Path(args.pages_en) / f.name, Path(args.align) / (f.stem + ".json")
+        if not enf.exists(): continue
+        align = json.load(open(af, encoding="utf-8")) if af.exists() else None
+        pages[no] = PageInk(no, imread_any(f), imread_any(enf), align, events)
+    print("대응표가 있는 페이지:", [no for no, p in pages.items() if p.plans] or "없음",
+          "| 옮길 획:", sum(len(p.plans) for p in pages.values()))
+
+    cap = cv2.VideoCapture(args.video)
+    if not cap.isOpened():
+        raise SystemExit(f"영상을 열지 못했습니다: {args.video}")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    if args.start > 0:
+        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, args.start - 2) * 1000)
+    x, y, w, h = RECT
+    cmp_delay = args.compare
+    out_path = Path(args.out or ("out/compare_ink.mp4" if cmp_delay is not None else "out/out_en_ink.mp4"))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = str(out_path.with_suffix("")) + "_video_only.mp4"
+    out_size = (2 * w, 2 * (h + 26)) if cmp_delay is not None else size
+    writer = cv2.VideoWriter(tmp, cv2.VideoWriter_fourcc(*"mp4v"), fps, out_size)
+    stills = sorted(float(v) for v in args.stills.split(",") if v.strip())
+    still_delay = cmp_delay if cmp_delay is not None else (args.delay or 4.0)
+    first_t, count, pen_done = None, 0, False
+
+    def panels(crop, pg, a, t, d):
+        return [labeled(crop, "original (Korean screen)"),
+                labeled(pg.compose(crop, a, t, 0, move=False), "English screen, ink kept in place"),
+                labeled(pg.compose(crop, a, t, 0), "English screen, ink moved (no delay)"),
+                labeled(pg.compose(crop, a, t, d), f"English screen, ink moved ({d:g} s screen delay)")]
+
+    while cap.grab():
+        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        if t + 1e-3 < args.start: continue
+        if args.end is not None and t >= args.end: break
+        ok, frame = cap.retrieve()
+        if not ok: break
+        if first_t is None: first_t = t
+        crop = frame[y:y + h, x:x + w]
+        no = next((v["page"] for v in visits if v["start"] <= t < (v["end"] or 1e9)), None)
+        pg = pages.get(no)
+        if pg is None:                       # 어느 페이지인지 모르는 프레임, 영문 화면이 없는 페이지는 원본 그대로
+            img4 = [labeled(crop, "original (Korean screen)")] * 4 if cmp_delay is not None or stills else None
+        else:
+            a = pg.alpha(crop)
+            if not pen_done:                                 # 펜 색을 영상에서 잰다 (선의 가운데 픽셀만)
+                core = cv2.erode(blue_mask(crop) & cv2.bitwise_not(pg.blue), np.ones((3, 3), np.uint8)) > 0
+                if core.sum() > 150:
+                    PEN = tuple(float(v) for v in np.median(crop[core], axis=0)); pen_done = True
+            img4 = panels(crop, pg, a, t, still_delay) if cmp_delay is not None or (stills and t >= stills[0]) else None
+            if cmp_delay is None:
+                frame[y:y + h, x:x + w] = pg.compose(crop, a, t, args.delay)
+        if stills and t >= stills[0] and img4 is not None:
+            grid = np.vstack([np.hstack(img4[:2]), np.hstack(img4[2:])])
+            name = out_path.parent / f"ink_still_{int(stills[0]) // 60:02d}{int(stills[0]) % 60:02d}.jpg"
+            cv2.imencode(".jpg", grid, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tofile(str(name))
+            print(f"  비교 그림 → {name}")
+            stills.pop(0)
+        if cmp_delay is not None:
+            writer.write(np.vstack([np.hstack(img4[:2]), np.hstack(img4[2:])]))
+        else:
+            writer.write(frame)
+        count += 1
+    cap.release(); writer.release()
+    if count == 0:
+        raise SystemExit("처리한 프레임이 없습니다. --start, --end 값을 확인하세요.")
+    t_end = first_t + count / fps
+
+    # 획마다 언제 옮겨졌는지
+    rows = []
+    for pg in pages.values():
+        for p in pg.plans:
+            if not (first_t <= p["t0"] < t_end): continue
+            r = pg.targets[p["id"]]
+            rows.append({"stroke": p["id"], "page": pg.no, "start": f"{p['t0']:.2f}", "decided": f"{p['decided']:.2f}",
+                         "in_place_sec": f"{max(0.0, p['decided'] - p['t0']):.2f}", "pieces": p["units"], "ko": r["ko"], "en": r["en"]})
+    rep = out_path.parent / "move_ink_report.csv"
+    with open(rep, "w", newline="", encoding="utf-8-sig") as f:
+        wr = csv.DictWriter(f, fieldnames=["stroke", "page", "start", "decided", "in_place_sec", "pieces", "ko", "en"]); wr.writeheader(); wr.writerows(rows)
+    print(f"구간 {first_t:.0f}~{t_end:.0f}초, 프레임 {count}장, 옮긴 획 {len(rows)}개")
+    if rows:
+        wait = np.array([float(r["in_place_sec"]) for r in rows])
+        print(f"  지연 없음: 획을 그리기 시작해서 영어 자리로 옮겨지기까지 평균 {wait.mean():.1f}초, 최대 {wait.max():.1f}초 (그동안은 제자리에 보임)")
+        for d in sorted({v for v in (args.delay, cmp_delay) if v}):
+            print(f"  화면 {d:g}초 지연: {int((wait <= d).sum())}개가 처음부터 영어 자리에 그려지고, {int((wait > d).sum())}개는 제자리에 보였다가 옮겨짐")
+
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", tmp, "-ss", f"{first_t:.3f}", "-t", f"{count / fps:.3f}", "-i", args.video,
+                    "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", str(out_path)], check=True)
+    Path(tmp).unlink(missing_ok=True)
+    print(f"완료 → {out_path}, {rep}")
+
+
+if __name__ == "__main__":
+    main()

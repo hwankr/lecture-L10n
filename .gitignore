@@ -15,7 +15,12 @@ lessons/*/runs/
 lessons/*/out/
 lessons/*/subs/
 lessons/*/dub/
+lessons/*/ink/
+lessons/*/align/
 meeting_*/*/result/
+
+# API 키가 든 파일. 절대 올리지 않는다
+.env
 
 # 파이썬
 __pycache__/

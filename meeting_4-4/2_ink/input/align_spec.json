@@ -1,0 +1,515 @@
+{
+ "page_02": [
+  {
+   "lines": [28],
+   "ko": ["교재와 참고 표기"],
+   "pairs": [
+    ["교재와", "Textbook and"],
+    ["참고", "Reference"],
+    ["표기", "Notation"]
+   ]
+  },
+  {
+   "lines": [79],
+   "ko": ["교재"],
+   "pairs": [
+    ["교재", "Textbook"]
+   ]
+  },
+  {
+   "lines": [147, 169],
+   "ko": ["한글판: 통신시스템: MATLAB과 Simulink 문제 기반 학습 (개정판 2", "판), 홍릉과학 출판사, 2017."],
+   "pairs": [
+    ["한글판:", "Korean edition:"],
+    ["통신시스템:", "Communication Systems:"],
+    ["MATLAB과 Simulink", "MATLAB and Simulink"],
+    ["문제", "Problem"],
+    ["기반", "Based"],
+    ["학습", "Learning"],
+    ["(개정판 2판),", "(2nd rev. ed.),"],
+    ["홍릉과학", "Hongreung Science"],
+    ["출판사,", "Publishing,"],
+    ["2017.", "2017."]
+   ]
+  },
+  {
+   "lines": [216],
+   "ko": ["강의 자료의 표기에 따른 교재의 활용방법"],
+   "pairs": [
+    ["강의 자료의", "in these lecture notes"],
+    ["표기에", "the notation"],
+    ["따른", "with"],
+    ["교재의", "the textbook"],
+    ["활용방법", "How to use"]
+   ]
+  },
+  {
+   "lines": [264],
+   "ko": ["예: [CH14.4.2C] : 교재 14장의 4.2C 문제와 관련된 내용"],
+   "pairs": [
+    ["예:", "e.g."],
+    ["[CH14.4.2C]", "[CH14.4.2C]"],
+    ["교재", "the textbook"],
+    ["14장", "Chapter 14"],
+    ["4.2C", "4.2C"],
+    ["문제와", "Problem"],
+    ["관련된 내용", "related to"]
+   ]
+  },
+  {
+   "lines": [289, 309],
+   "ko": ["교재 문제 풀이 중 관련이론이나 설명이 필요한 경우, 관련 문항 번", "호를 강의자료에서 찾고 강의영상으로 학습"],
+   "pairs": [
+    ["교재", "a textbook"],
+    ["문제", "problem,"],
+    ["풀이 중", "while solving"],
+    ["관련이론이나", "theory or"],
+    ["설명이", "explanation"],
+    ["필요한 경우,", "If you need"],
+    ["관련 문항 번호를", "its problem number"],
+    ["강의자료에서", "in the lecture notes"],
+    ["찾고", "find"],
+    ["강의영상으로", "with the lecture video."],
+    ["학습", "study"]
+   ]
+  },
+  {
+   "lines": [333, 353],
+   "ko": ["반대로, 본 강의자료의 내용을 실습 문제풀이로 깊이 이해하고 싶은", "경우, 교재에서 해당 문항을 찾아 실습."],
+   "pairs": [
+    ["반대로,", "Conversely,"],
+    ["본 강의자료의 내용을", "these lecture notes"],
+    ["실습 문제풀이로", "through practice,"],
+    ["깊이", "more deeply"],
+    ["이해하고 싶은 경우,", "to understand"],
+    ["교재에서", "in the textbook."],
+    ["해당 문항을", "the corresponding problem"],
+    ["찾아", "find"],
+    ["실습.", "work"]
+   ]
+  }
+ ],
+ "page_03": [
+  {
+   "lines": [72],
+   "ko": ["이번 강의 수업 목표"],
+   "pairs": [
+    ["이번 강의", "This Lecture"],
+    ["수업 목표", "Learning Objectives"]
+   ]
+  },
+  {
+   "lines": [[199, 96, 660, 115]],
+   "ko": ["다음과 같이, 확률과 랜덤 변수의 기본 지식 및 이론을 배운다."],
+   "pairs": [
+    ["다음과 같이", "as follows"],
+    ["확률", "probability"],
+    ["랜덤 변수", "random variables"],
+    ["기본 지식 및 이론", "the basics"],
+    ["배운다", "Learn"]
+   ]
+  },
+  {
+   "lines": [131],
+   "ko": ["확률 밀도 함수 (Probability density function, PDF)"],
+   "pairs": [
+    ["확률 밀도 함수 (Probability density function, PDF)", "Probability density function (PDF)"]
+   ]
+  },
+  {
+   "lines": [154],
+   "ko": ["평균과 분산"],
+   "pairs": [
+    ["평균", "Mean"],
+    ["분산", "variance"]
+   ]
+  },
+  {
+   "lines": [179],
+   "ko": ["자주 다루는 분포"],
+   "pairs": [
+    ["자주 다루는", "Commonly used"],
+    ["분포", "distributions"]
+   ]
+  },
+  {
+   "lines": [203],
+   "ko": ["Uniform (균일)"],
+   "pairs": [
+    ["Uniform (균일)", "Uniform"]
+   ]
+  },
+  {
+   "lines": [227],
+   "ko": ["Gaussian (가우시안, 정규분포)"],
+   "pairs": [
+    ["Gaussian (가우시안", "Gaussian"],
+    ["정규분포", "normal distribution"]
+   ]
+  },
+  {
+   "lines": [252],
+   "ko": ["Rayleigh (레일레이)"],
+   "pairs": [
+    ["Rayleigh (레일레이)", "Rayleigh"]
+   ]
+  },
+  {
+   "lines": [275],
+   "ko": ["가우시안 분포의 적분과 Q-function"],
+   "pairs": [
+    ["가우시안 분포", "the Gaussian distribution"],
+    ["적분", "Integration"],
+    ["Q-function", "the Q-function"]
+   ]
+  },
+  {
+   "lines": [300],
+   "ko": ["중심 극한 정리 Central limit theory"],
+   "pairs": [
+    ["중심 극한 정리 Central limit theory", "Central limit theorem"]
+   ]
+  }
+ ],
+ "page_04": [
+  {
+   "lines": [[172, 63, 208, 82]],
+   "ko": ["순서"],
+   "pairs": [
+    ["순서", "Outline"]
+   ]
+  },
+  {
+   "lines": [105],
+   "ko": ["확률 변수와 분포 (Properties of independent RVs)"],
+   "pairs": [
+    ["확률 변수", "Random variables"],
+    ["분포", "distributions"],
+    ["Properties", "Properties"],
+    ["independent RVs", "independent RVs"]
+   ]
+  },
+  {
+   "lines": [129],
+   "ko": ["평균과 분산 (Mean and Variance)"],
+   "pairs": [
+    ["평균", "Mean"],
+    ["분산", "variance"]
+   ]
+  },
+  {
+   "lines": [154, 174],
+   "ko": ["확률 변수의 상수곱, 상수합, 덧셈 정리 (Scaling, constant addition,", "and sum of RVs)"],
+   "pairs": [
+    ["확률 변수", "RVs"],
+    ["상수곱", "Scaling"],
+    ["상수합", "constant addition"],
+    ["덧셈", "sum"]
+   ]
+  },
+  {
+   "lines": [198],
+   "ko": ["확률 변수의 선형결합 정리 (Weighted sum of RVs)"],
+   "pairs": [
+    ["확률 변수", "RVs"],
+    ["선형결합", "linear combination"],
+    ["Weighted sum", "Weighted sum"]
+   ]
+  },
+  {
+   "lines": [223],
+   "ko": ["주요 확률 변수 (Widely used RVs)"],
+   "pairs": [
+    ["주요", "Widely used"],
+    ["확률 변수", "RVs"]
+   ]
+  },
+  {
+   "lines": [247, 266],
+   "ko": ["가우시안 분포의 적분과 Q 함수 Integration of Gaussian PDF and", "the Q-function"],
+   "pairs": [
+    ["가우시안 분포", "Gaussian PDF"],
+    ["적분", "Integration"],
+    ["Q 함수", "Q-function"]
+   ]
+  },
+  {
+   "lines": [291],
+   "ko": ["가우시안 확률 변수 (Gaussian RV)"],
+   "pairs": [
+    ["가우시안", "Gaussian"],
+    ["확률 변수", "RV"]
+   ]
+  },
+  {
+   "lines": [316],
+   "ko": ["중심 극한 정리 (Central Limit Theory (CLT))"],
+   "pairs": [
+    ["중심", "Central"],
+    ["극한", "limit"],
+    ["정리", "theorem"],
+    ["CLT", "CLT"]
+   ]
+  }
+ ],
+ "page_05": [
+  {
+   "lines": [25],
+   "ko": ["1. 확률 변수의 분포"],
+   "pairs": [
+    ["1.", "1."],
+    ["확률 변수", "Random Variables"],
+    ["분포", "Distribution"]
+   ]
+  },
+  {
+   "lines": [94],
+   "ko": ["확률변수X 의 \"확률밀도 함수\""],
+   "pairs": [
+    ["확률변수", "random variable"],
+    ["X", "X"],
+    ["확률밀도", "Probability density"],
+    ["함수", "function"]
+   ]
+  },
+  {
+   "lines": [263],
+   "ko": ["확률변수X 의 “누적 분포함수”"],
+   "pairs": [
+    ["확률변수", "random variable"],
+    ["X", "X"],
+    ["누적", "Cumulative"],
+    ["분포함수", "distribution function"]
+   ]
+  }
+ ],
+ "page_06": [
+  {
+   "lines": [26],
+   "ko": ["2. 독립 확률 변수 Properties of independent RVs"],
+   "pairs": [
+    ["2.", "2."],
+    ["독립", "Independent"],
+    ["확률 변수", "RVs"],
+    ["Properties", "Properties"]
+   ]
+  },
+  {
+   "lines": [71, 93],
+   "ko": ["확률변수( RV) X 와 Y 가 서로 독립(independent)이면,(X, Y)의 joint", "PDF 는 아래와 같이 두 변수의 PDF의 곱과 같다."],
+   "pairs": [
+    ["확률변수", "random variables"],
+    ["( RV)", "(RVs)"],
+    ["X 와 Y", "X and Y"],
+    ["독립(independent)", "are independent"],
+    ["이면", "If"],
+    ["(X, Y)", "(X, Y)"],
+    ["joint PDF", "joint PDF"],
+    ["아래와 같이", "as below"],
+    ["두 변수의 PDF", "two PDFs"],
+    ["곱", "product"],
+    ["같다", "equals"]
+   ]
+  },
+  {
+   "lines": [208, 228, 248],
+   "ko": ["[CH15.2A] X1 are X2 가 서로 독립일 때, 두 변수의 합을 X3라 하자. 즉", "X3= X1+X2, 그러면 X3의 PDF 는 아래와 같이 두 변수의 PDF의", "convolution과 같다."],
+   "pairs": [
+    ["[CH15.2A]", "[CH15.2A]"],
+    ["X1 are X2", "X1 and X2"],
+    ["독립일 때", "be independent"],
+    ["합을", "their sum"],
+    ["하자", "let"],
+    ["X3= X1+X2", "X3=X1+X2"],
+    ["그러면", "Then"],
+    ["X3의 PDF", "PDF of X3"],
+    ["아래와 같이", "as below"],
+    ["두 변수의 PDF", "two PDFs"],
+    ["convolution", "convolution"],
+    ["같다", "equals"]
+   ]
+  }
+ ],
+ "page_07": [
+  {
+   "lines": [25],
+   "ko": ["3. 평균(Mean) 과 분산 (Variance)"],
+   "pairs": [
+    ["3.", "3."],
+    ["평균(Mean)", "Mean"],
+    ["분산 (Variance)", "Variance"]
+   ]
+  },
+  {
+   "lines": [67],
+   "ko": ["평균 ('mean' or 'average')은 기대값(Expectation) 과 같은 의미"],
+   "pairs": [
+    ["평균", "The mean"],
+    ["or 'average'", "or average"],
+    ["기대값(Expectation)", "the expectation"],
+    ["같은", "the same"],
+    ["의미", "meaning"]
+   ]
+  },
+  {
+   "lines": [91],
+   "ko": ["RV X 의 기대값(Expectation) 은 E(X) 또는 mX 로 표시."],
+   "pairs": [
+    ["RV X", "an RV X"],
+    ["기대값(Expectation)", "The expectation"],
+    ["E(X)", "E(X)"],
+    ["또는 mX", "or mX"],
+    ["표시", "written as"]
+   ]
+  },
+  {
+   "lines": [[185, 160, 724, 181], [186, 183, 738, 201], [184, 203, 243, 220]],
+   "ko": ["확률변수 X에 함수를 취하여 또, 다른 확률 변수 Y 를 생성할수 있다. 즉,", "Y=g(X), 예 Y=sin(X), Y=|X|, Y=X3 등등. 이때, Y의 평균은 아래와 같이 구할", "수 있다."],
+   "pairs": [
+    ["확률변수 X", "an RV X"],
+    ["함수를", "a function"],
+    ["취하여", "Applying"],
+    ["다른 확률 변수 Y", "another RV Y"],
+    ["생성할수 있다", "creates"],
+    ["즉,", "i.e.,"],
+    ["Y=g(X),", "Y=g(X),"],
+    ["예", "e.g."],
+    ["Y=sin(X),", "Y=sin(X),"],
+    ["Y=|X|,", "Y=|X|,"],
+    ["Y=X3", "Y=X³"],
+    ["등등.", "etc."],
+    ["이때,", "then"],
+    ["Y의 평균은", "The mean of Y"],
+    ["아래와 같이", "as below"],
+    ["구할 수 있다", "obtained"]
+   ]
+  },
+  {
+   "lines": [289],
+   "ko": ["[CH14.6C] 분산 (Variance)"],
+   "pairs": [
+    ["[CH14.6C]", "[CH14.6C]"],
+    ["분산 (Variance)", "Variance"]
+   ]
+  },
+  {
+   "lines": [314],
+   "ko": ["확률 변수 X 의 분산은 {F1} 또는 {F2}로 표기"],
+   "pairs": [
+    ["확률 변수 X", "an RV X"],
+    ["분산은", "The variance"],
+    ["또는", "or"],
+    ["표기", "is written as"]
+   ]
+  }
+ ],
+ "page_08": [
+  {
+   "lines": [25],
+   "ko": ["4. 상수곱(Scaling), 상수합(constant addition), 선형결합 (weighted sum of RVs)"],
+   "pairs": [
+    ["4.", "4."],
+    ["상수곱", "Scaling"],
+    ["상수합", "Constant Addition"],
+    ["선형결합", "Weighted Sum of RVs"]
+   ]
+  },
+  {
+   "lines": [80, 99],
+   "ko": ["확률변수 X와 두 상수 a 와 b 에 대하여 새로운 확률변수 Y= aX+b 라 하면,", "Y=g(X) 인데 g(X)=aX+b 인 경우로 볼 수 있음."],
+   "pairs": [
+    ["확률변수 X", "an RV X"],
+    ["두 상수", "two constants"],
+    ["a 와 b", "a and b"],
+    ["새로운 확률변수", "a new RV"],
+    ["Y= aX+b", "Y=aX+b"],
+    ["라 하면", "define"],
+    ["Y=g(X)", "Y=g(X)"],
+    ["인데", "with"],
+    ["g(X)=aX+b", "g(X)=aX+b"],
+    ["경우로", "the case"],
+    ["볼 수 있음", "this is"]
+   ]
+  },
+  {
+   "lines": [237, 255],
+   "ko": ["두 확률변수 X와 Y의 선형 결합 으로 확률 변수 Z를 생성할 수 있다. 즉 Z=", "aX+bY, a 와 b 는 상수"],
+   "pairs": [
+    ["두 확률변수 X와 Y", "two RVs X and Y"],
+    ["선형 결합", "A linear combination"],
+    ["확률 변수 Z", "an RV Z"],
+    ["생성할 수 있다", "creates"],
+    ["즉", "i.e.,"],
+    ["Z= aX+bY", "Z=aX+bY"],
+    ["a 와 b", "a and b"],
+    ["상수", "constants"]
+   ]
+  },
+  {
+   "lines": [[215, 294, 766, 320]],
+   "ko": ["X와 Y가 서로 독립인 경우 {F1}, 증명은 다음 슬라이드"],
+   "pairs": [
+    ["X와 Y가", "X and Y"],
+    ["독립인", "independent"],
+    ["경우", "If"],
+    ["증명은", "proof"],
+    ["다음 슬라이드", "next slide"]
+   ]
+  }
+ ],
+ "page_09": [
+  {
+   "lines": [25],
+   "ko": ["4. 상수곱(Scaling), 상수합(constant addition), 선형결합 (weighted sum of RVs)"],
+   "pairs": [
+    ["4.", "4."],
+    ["상수곱(Scaling),", "Scaling,"],
+    ["상수합(constant addition),", "Constant Addition,"],
+    ["선형결합 (weighted sum of RVs)", "Weighted Sum of RVs"]
+   ]
+  },
+  {
+   "lines": [71],
+   "ko": ["증명 ( [CH15.2C]에 응용)"],
+   "pairs": [
+    ["증명", "Proof"],
+    ["[CH15.2C]에", "in [CH15.2C]"],
+    ["응용", "applied"]
+   ]
+  },
+  {
+   "lines": [259],
+   "ko": ["위에서 {F1} 이고 {F2}는 (X, Y)의 joint PDF."],
+   "pairs": [
+    ["위에서", "Above,"],
+    ["(X, Y)", "(X, Y)"],
+    ["joint PDF", "joint PDF"]
+   ]
+  },
+  {
+   "lines": [[181, 277, 340, 296]],
+   "ko": ["X 와 Y 는 독립이므로"],
+   "pairs": [
+    ["X", "X"],
+    ["Y", "Y"],
+    ["독립이므로", "are independent,"]
+   ]
+  },
+  {
+   "lines": [338],
+   "ko": ["따라서, 대입하면,"],
+   "pairs": [
+    ["따라서,", "Therefore,"],
+    ["대입하면,", "substituting,"]
+   ]
+  },
+  {
+   "lines": [413],
+   "ko": ["원식에 대입 하면 {F1}"],
+   "pairs": [
+    ["원식에", "into the original equation,"],
+    ["대입 하면", "Substituting"]
+   ]
+  }
+ ]
+}

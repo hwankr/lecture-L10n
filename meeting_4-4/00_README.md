@@ -3,14 +3,14 @@
 대상: 디지털통신 1주 1차시 (47분 38초, 슬라이드 9장)
 
 4차 미팅 과제에 쓴 스크립트와 결과를 과제별로 복사해 모은 폴더다. 실행은 원래 자리(`lessons\w01-1`)에서 한다.
-여기 있는 파일은 2026-12-01에 복사한 것이라, 그 뒤에 원본이 바뀌면 다시 복사해야 한다.
+1_subtitles는 2026-12-01, 2_ink는 2026-12-03에 복사한 것이라, 그 뒤에 원본이 바뀌면 다시 복사해야 한다.
 
 ## 과제
 
 | 과제 | 폴더 | 상태 |
 | --- | --- | --- |
 | 1. 번역 음성·자막 입히기 | 1_subtitles | 전사, 영어 번역, 자막 입히기, 더빙 완료 |
-| 2. 강의 내용에 맞춘 필기 입히기 | 아직 없음 | 시작 전 |
+| 2. 강의 내용에 맞춘 필기 입히기 | 2_ink | 필기 이벤트 표, 짝 목록, 대응표, 옮겨 그리기 완료 (2~9페이지, 47분 전체) |
 
 ## 1. 번역 음성·자막 입히기 (1_subtitles)
 
@@ -91,9 +91,86 @@
 
 ```
 python ..\..\scripts\transcribe.py --terms terms_ko.txt
-$env:ANTHROPIC_API_KEY = "키"
 python ..\..\scripts\translate_subs.py
 python ..\..\scripts\burn_subs.py --subs subs\en.srt --video runs\rt_prepared\out.mp4 --out out\out_en_subs.mp4
 python ..\..\scripts\speech_text.py
 python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
 ```
+
+## 2. 강의 내용에 맞춘 필기 입히기 (2_ink)
+
+한글 단어에 친 필기(밑줄, 동그라미)를 영문 화면의 맞는 영어 구 자리로 옮겨 그린다. 표지를 뺀 2~9페이지, 47분 전체에 적용했다.
+
+흐름: 필기 이벤트 표 → 짝 목록 → 대응표 → 옮겨 그리기
+
+| 단계 | 스크립트 | 하는 일 | 결과 |
+| --- | --- | --- | --- |
+| 필기 이벤트 표 | scripts/ink_events.py | 필기를 획 단위로 떼어 시각, 위치, 아래 글자, 그때의 발화를 기록 | result/events.csv, result/summary.txt |
+| 짝 목록 | scripts/make_pairs.py | 어느 한국어 구가 어느 영어 구인지 Claude API에 물어 적음 (수업 전에 페이지마다 한 번) | input/align_spec.json |
+| 대응표 | scripts/align_phrases.py | 짝마다 양쪽 화면에서의 위치를 기록 | result/align/ |
+| 옮겨 그리기 | scripts/move_ink.py | 필기를 영어 구 자리로 옮겨 그림 | out_en_ink.mp4 |
+
+### 먼저 볼 것
+
+`out_en_ink.mp4` (47분 38초): 영문 화면 + 옮긴 필기. 화면을 4초 늦춰 내보내는 경우다. 이번 과제의 최종 결과.
+
+`compare_ink_p2.mp4`, `compare_ink_p7.mp4`, `compare_ink_p8.mp4` (각 1분 40초쯤): 네 화면 비교. 왼쪽 위 원본, 오른쪽 위 필기를 제자리에 둔 영문 화면(3차 미팅의 방식), 왼쪽 아래 필기를 옮긴 영문 화면, 오른쪽 아래 화면을 4초 늦춰 내보내는 경우. 7·8페이지는 수식이 많은 페이지다.
+
+`ink_still_0159.jpg`, `ink_still_1803.jpg`, `ink_still_3317.jpg`: 같은 비교를 한 장면으로 본 것 (2·7·8페이지).
+
+### 결과
+
+- 필기 분류 (890획): 영어로 다시 쓰인 줄 위에 있어 옮길 대상인 것 237획(26.6%), 수식 위나 빈 곳에 있어 그대로 두면 되는 것 653획(73.4%)
+- 짝 목록: 2~9페이지에 짝 215개. 2페이지는 화면을 보고 적었고, 3~9페이지는 `make_pairs.py`로 만들었다 (Claude Opus 5.5, 입력 48,211 토큰, 출력 13,195 토큰)
+- 옮겨 그리기: 옮길 대상 237획 중 217획(92%)을 영어 구 자리로 옮겼다. 그중 214획은 옮겨 그린 선의 90% 이상이 해당 영어 구 위에 놓였다
+- 제자리에 둔 20획: 짝이 없는 글자 위의 획 15개(조사, 긴 구 안의 글자 하나에만 친 동그라미), 글자 위를 지나간 큰 그림·글씨 5개
+- 옮기는 시점: 획이 끝나고 0.8초 뒤에 갈 곳이 정해진다. 그 전에는 제자리에 보였다가 옮겨진다 (그리기 시작부터 평균 2.1초)
+- 화면을 늦춰 내보내면 그 사이에 갈 곳이 정해진 획은 처음부터 영어 자리에 그려진다
+- 처리 시간: 프레임당 필기 추적 약 5ms, 옮겨 그리기 평균 15ms(최대 41ms). 한 프레임에 쓸 수 있는 67ms 안에 든다 (CPU 2코어에서 잰 값)
+
+| 화면 지연 | 처음부터 영어 자리에 그려지는 획 (옮긴 217획 중) |
+| --- | --- |
+| 2초 | 59% |
+| 3초 | 86% |
+| 4초 | 96% |
+| 5초 | 99% |
+
+### 정한 것
+
+- 필기는 그은 그대로 옮긴다. 그때의 발화는 표에 기록만 하고, 필기 범위를 넓히는 데는 쓰지 않는다
+- 화면 지연은 일단 4초로 둔다. 옮긴 필기의 96%가 처음부터 영어 자리에 그려진다
+
+### 한계
+
+- 영상을 앞에서부터 한 번만 읽는 프로그램은 아직 아니다. 이벤트 표를 먼저 만들고, 그 표의 시각을 지켜 합성했다
+- 짝 목록은 수업 전에 슬라이드마다 만들어 둬야 한다. API가 만든 짝(3~9페이지)은 글자가 화면에 있는지만 스크립트로 확인한 것이라, 뜻이 맞는지는 검토가 필요하다
+- 짝을 찾지 못한 15획은 한국어 자리에 남아 영문 화면에서 어긋나 보인다
+- 동그라미와 밑줄을 한 획으로 그린 경우 동그라미가 끊긴다
+- 표지는 파란 배경이라 필기를 가려내지 못한다
+
+### 파일
+
+| 파일 | 내용 |
+| --- | --- |
+| out_en_ink.mp4 | 영문 화면 + 옮긴 필기 (전체, 화면 지연 4초) |
+| compare_ink_p2.mp4, compare_ink_p7.mp4, compare_ink_p8.mp4 | 네 화면 비교 영상 (00:15~02:00, 16:25~18:06, 31:40~33:19) |
+| ink_still_0119.jpg, ink_still_0159.jpg, ink_still_1803.jpg, ink_still_3317.jpg | 01:19, 01:59, 18:03, 33:17 장면의 비교 그림 |
+| out_en_ink_p2.mp4, out_en_ink_p2_delay4.mp4 | 2페이지 구간만 먼저 만든 것 (화면 지연 없음, 4초) |
+| input/align_spec.json | 한국어 구와 영어 구의 짝 목록 (2~9페이지) |
+| result/events.csv, result/summary.txt | 필기 이벤트 표와 분류별 집계 |
+| result/align/page_XX.csv, page_XX_strokes.csv | 페이지별 대응표, 필기 획마다 옮겨 갈 영어 구 |
+| result/align/check/page_XX.jpg | 대응표 확인용 그림. 위는 한국어 화면, 아래는 영문 화면이고 같은 번호·같은 색이 한 짝 |
+| result/move_ink_report.csv | 옮긴 획마다 제자리에 보인 시간 |
+| result/check_ink_p02.jpg | 필기 분류 확인용 그림 (2페이지) |
+
+### 실행 순서 (lessons\w01-1 에서)
+
+```
+python ..\..\scripts\ink_events.py
+python ..\..\scripts\screen\make_pairs.py
+python ..\..\scripts\screen\align_phrases.py
+python ..\..\scripts\move_ink.py --delay 4
+python ..\..\scripts\move_ink.py --start 985 --end 1086 --compare 4 --stills 1083 --out out\compare_ink_p7.mp4
+```
+
+API 키는 `make_pairs.py`에만 필요하다.

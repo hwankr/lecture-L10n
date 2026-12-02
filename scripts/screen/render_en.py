@@ -158,8 +158,12 @@ def layout(text, em, slots, src_lines, bold):
     fits = len(lines) <= len(slots) and all(wd <= slots[min(i, len(slots) - 1)]["w"] + 0.5 for i, wd in enumerate(widths))
     return lines, widths, fits
 
-def render_page(img, lines_json, spec, right_default):
+def render_page(img, lines_json, spec, right_default, record=None):
+    """record에 빈 dict를 주면 써넣은 위치를 기록해 준다 (필기를 영어 단어 자리로 옮길 때 사용):
+       record["paras"] = 문단마다 지운 한국어 줄 상자, record["words"] = 써넣은 영어 단어마다 글자별 가로 범위."""
     orig = img.copy(); out = img.copy(); report = []
+    pidx = {id(p): k for k, p in enumerate(spec)}
+    if record is not None: record["paras"], record["words"] = [], []
     def find(y):
         c = [l for l in lines_json if l["y0"] - 2 <= y <= l["y1"] + 2]
         if not c: return None
@@ -227,6 +231,9 @@ def render_page(img, lines_json, spec, right_default):
     for pl in plans:
         p, ls, slots, em0, em, align = pl["p"], pl["ls"], pl["slots"], pl["em0"], pl["em"], pl["align"]
         lines, widths, fits = layout(p["en"], em, slots, ls, p.get("b", False))
+        if record is not None:
+            record["paras"].append({"para": pidx[id(p)], "em": round(float(em), 2),
+                                    "lines": [{k: int(l[k]) for k in ("x0", "y0", "x1", "y1", "top", "bot")} for l in ls]})
         color = tuple(p["color"]) if p.get("color") else text_color(orig, ls[0], ls[0]["bg"])
         report.append({"y": ls[0]["y0"], "em0": round(em0, 1), "em": round(em, 1), "fits": fits, "lines": f"{len(lines)}/{len(slots)}"})
         for i, ln in enumerate(lines):
@@ -234,7 +241,14 @@ def render_page(img, lines_json, spec, right_default):
             off = 0 if align == "left" else ((l["x0"] + l["x1"]) / 2 - widths[i] / 2 - l["x0"])
             for x, runs in ln:
                 cx = sl["x"] + off + x
+                word = {"para": pidx[id(p)], "line": i, "y0": round(base - 0.78 * em, 1), "y1": round(base + 0.22 * em, 1), "chars": []}
                 for kind, val, st, w in runs:
+                    if kind == "text":      # 글자마다 가로 범위 (같은 글꼴로 잰 값이라 그려진 위치와 같다)
+                        word["chars"] += [[ch, round(cx + st["f"].getlength(val[:k]), 1), round(cx + st["f"].getlength(val[:k + 1]), 1)] for k, ch in enumerate(val)]
+                    elif kind == "math":    # 수식 조각은 한 덩어리로
+                        word["chars"].append([val, round(cx, 1), round(cx + w, 1)])
+                    else:                   # 원본에서 옮겨 온 조각: 원본의 몇 번째 줄, 어느 가로 구간이었는지도 남긴다
+                        word["chars"].append(["\ufffc", round(cx, 1), round(cx + w, 1), *val])
                     col = (255, 0, 0) if st.get("r") else color
                     if kind == "patch":
                         k, a, b = val; s = ls[k]; h0, h1 = s["y0"] - 3, s["y1"] + 3
@@ -246,6 +260,7 @@ def render_page(img, lines_json, spec, right_default):
                         if kind == "math" and st["lvl"]: dy = em * (0.22 if st["lvl"] < 0 else -0.38)
                         draw.text((cx, base + dy), val, font=f, fill=col, anchor="ls")
                     cx += w
+                if record is not None and word["chars"]: record["words"].append(word)
     return cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR), report
 
 if __name__ == "__main__":

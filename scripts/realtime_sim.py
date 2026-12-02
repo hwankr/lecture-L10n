@@ -7,7 +7,7 @@
     python ..\\..\\scripts\\realtime_sim.py --translator spec --fake-llm-sec 5        (API 없이 동작만 확인)
 
 필요한 것: lecture01.mp4, ffmpeg, Tesseract OCR(kor 포함)
-    claude 방식: pip install anthropic, 환경변수 ANTHROPIC_API_KEY
+    claude 방식: pip install anthropic, API 키는 프로젝트 폴더의 .env 파일에 적는다 (LECTURE_L10N_API_KEY=키)
     spec 방식:   pages\\, screen_spec.json (사람이 써 둔 번역을 대신 사용)
 
 결과 (runs\\rt_<이름>\\ 폴더):
@@ -187,7 +187,8 @@ def page_right(lines):
 class ClaudeTranslator:
     def __init__(self, model, scale, effort=None):
         import anthropic
-        self.client = anthropic.Anthropic()   # ANTHROPIC_API_KEY 환경변수 사용
+        from apikey import require_key   # 같은 scripts 폴더
+        self.client = anthropic.Anthropic(api_key=require_key())   # 키는 프로젝트 폴더의 .env에서 읽는다
         self.model, self.scale = model, scale
         # effort: 답하기 전에 생각하는 양. 낮추면 빨라지고 정확도는 떨어질 수 있다. 지정하지 않으면 모델 기본값
         self.extra = {"output_config": {"effort": effort}} if effort else {}
