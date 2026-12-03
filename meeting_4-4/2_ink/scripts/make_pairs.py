@@ -124,6 +124,54 @@ def check(img, infos, answer):
     return entries, problems
 
 
+def is_blue_page(img):
+    """표지처럼 파란 배경인 페이지인지."""
+    return (cv2.inRange(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), (100, 90, 90), (130, 255, 255)) > 0).mean() > BLUE_PAGE_MAX
+
+
+def prompt_parts(img, infos, image_scale=2):
+    """한 페이지에 대해 모델에 보낼 것: 확대한 화면, 줄별 그림, 요청문."""
+    page_img = cv2.resize(img, None, fx=image_scale, fy=image_scale, interpolation=cv2.INTER_CUBIC)
+    rows_img = lines_image(img, infos)
+    paras = "\n".join(f"P{q['para']} ({len(q['ko_lines'])} line{'s' if len(q['ko_lines']) > 1 else ''}): {q['en']}" for q in infos)
+    return page_img, rows_img, PROMPT.format(scale=image_scale, paras=paras)
+
+
+def ask(client, model, extra, img, infos, page_img, rows_img, prompt, log):
+    """모델에 요청하고 응답을 화면과 맞춰 본다. 안 맞는 것이 있으면 한 번만 다시 요청한다.
+    돌려주는 값: 문단별 결과, 남은 문제. 걸린 시간·토큰·응답은 log에 더한다."""
+    content = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(page_img)}},
+               {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(rows_img)}},
+               {"type": "text", "text": prompt}]
+    messages = [{"role": "user", "content": content}]
+    best = None
+    for attempt in range(2):
+        tic = time.time()
+        msg = client.messages.create(model=model, max_tokens=8000, messages=messages, **extra)
+        text = "".join(b.text for b in msg.content if b.type == "text")
+        log["seconds"] += time.time() - tic
+        log["input_tokens"] += msg.usage.input_tokens; log["output_tokens"] += msg.usage.output_tokens
+        log["responses"].append(text)
+        try:
+            entries, problems = check(img, infos, parse(text))
+        except Exception as e:
+            entries, problems = [], [f"the answer could not be read as JSON ({type(e).__name__}: {e})"]
+        if best is None or len(problems) < len(best[1]) or len(entries) > len(best[0]):
+            best = (entries, problems)
+        if not problems: break
+        messages += [{"role": "assistant", "content": text},
+                     {"role": "user", "content": RETRY.format(problems="\n".join("- " + q for q in problems))}]
+    return best
+
+
+def make_client():
+    """API 키는 프로젝트 폴더의 .env에서 읽는다 (scripts 폴더의 apikey.py)."""
+    import anthropic
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from apikey import require_key
+    return anthropic.Anthropic(api_key=require_key())
+
+
 def dump_spec(align):
     """align_spec.json을 사람이 고치기 쉬운 모양으로 쓴다 (짝 하나가 한 줄)."""
     j = lambda v: json.dumps(v, ensure_ascii=False)
@@ -159,12 +207,7 @@ def main():
     names = [n for n in spec if (n in args.only if args.only else (args.redo or n not in align))]
     if not names:
         print("만들 페이지가 없습니다. 이미 있는 페이지를 다시 만들려면 --redo 또는 페이지 이름을 주세요."); return
-    client = None
-    if not args.show_prompt and not args.from_response:
-        import anthropic
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # scripts 폴더의 apikey.py
-        from apikey import require_key
-        client = anthropic.Anthropic(api_key=require_key())   # 키는 프로젝트 폴더의 .env에서 읽는다
+    client = make_client() if not args.show_prompt and not args.from_response else None
     extra = {"output_config": {"effort": args.effort}} if args.effort else {}
     total_in = total_out = 0
 
@@ -172,15 +215,11 @@ def main():
         if name in align and not (args.redo or name in args.only):
             continue
         img, _, infos = ap_.load_page(name, args.pages, args.lines, spec)
-        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-        if (cv2.inRange(hsv, (100, 90, 90), (130, 255, 255)) > 0).mean() > BLUE_PAGE_MAX:
+        if is_blue_page(img):
             print(f"{name}: 파란 배경인 페이지라 건너뜀 (필기를 가려내지 않는 페이지)"); continue
         if not infos:
             print(f"{name}: 영어로 바꾼 문단이 없어 건너뜀"); continue
-        page_img = cv2.resize(img, None, fx=args.image_scale, fy=args.image_scale, interpolation=cv2.INTER_CUBIC)
-        rows_img = lines_image(img, infos)
-        paras = "\n".join(f"P{q['para']} ({len(q['ko_lines'])} line{'s' if len(q['ko_lines']) > 1 else ''}): {q['en']}" for q in infos)
-        prompt = PROMPT.format(scale=args.image_scale, paras=paras)
+        page_img, rows_img, prompt = prompt_parts(img, infos, args.image_scale)
         cv2.imencode(".png", rows_img)[1].tofile(str(work / f"{name}_lines.png"))
         if args.show_prompt:
             cv2.imencode(".png", page_img)[1].tofile(str(work / f"{name}_page.png"))
@@ -194,28 +233,7 @@ def main():
             entries, problems = check(img, infos, parse(texts[-1]))
             log["responses"] = texts
         else:
-            content = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(page_img)}},
-                       {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(rows_img)}},
-                       {"type": "text", "text": prompt}]
-            messages = [{"role": "user", "content": content}]
-            best = None
-            for attempt in range(2):          # 안 맞는 것이 있으면 한 번만 다시 요청한다
-                tic = time.time()
-                msg = client.messages.create(model=args.model, max_tokens=8000, messages=messages, **extra)
-                text = "".join(b.text for b in msg.content if b.type == "text")
-                log["seconds"] += time.time() - tic
-                log["input_tokens"] += msg.usage.input_tokens; log["output_tokens"] += msg.usage.output_tokens
-                log["responses"].append(text)
-                try:
-                    entries, problems = check(img, infos, parse(text))
-                except Exception as e:
-                    entries, problems = [], [f"the answer could not be read as JSON ({type(e).__name__}: {e})"]
-                if best is None or len(problems) < len(best[1]) or len(entries) > len(best[0]):
-                    best = (entries, problems)
-                if not problems: break
-                messages += [{"role": "assistant", "content": text},
-                             {"role": "user", "content": RETRY.format(problems="\n".join("- " + q for q in problems))}]
-            entries, problems = best
+            entries, problems = ask(client, args.model, extra, img, infos, page_img, rows_img, prompt, log)
         total_in += log["input_tokens"]; total_out += log["output_tokens"]
 
         missing = [q["lines"] for q in infos if q["lines"] not in [e["lines"] for e in entries]]

@@ -282,97 +282,76 @@ def draw_check(crop, page, sts, title, final_id):
     return np.vstack([bar, img])
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--video", default="lecture01.mp4")
-    ap.add_argument("--pages-ko", default="pages_ko", help="페이지를 알아보는 기준 화면 폴더")
-    ap.add_argument("--pages-en", default="prepared_en", help="영문 화면 폴더 (어느 줄이 다시 쓰였는지 확인. 없으면 글자 인식 결과로 판단)")
-    ap.add_argument("--lines", default="work/lines", help="글자 줄 위치 폴더 (detect_lines.py 결과)")
-    ap.add_argument("--subs-ko", default="subs/ko.json"); ap.add_argument("--subs-en", default="subs/en.json")
-    ap.add_argument("--out", default="ink", help="결과 폴더")
-    ap.add_argument("--start", type=float, default=0.0); ap.add_argument("--end", type=float, default=None)
-    args = ap.parse_args()
+class Tracker:
+    """영상을 한 프레임씩 받아 필기를 획 단위로 추적한다. 매 프레임에서 그 시각까지 들어온 화면만 쓴다.
+    feed()를 부르면 그 프레임에서 대상이 정해진 획은 closed에, 지워진 획은 erased에 쌓인다 (읽는 쪽이 읽고 비운다)."""
 
-    pages = []
-    for f in sorted(Path(args.pages_ko).glob("page_*.png")):
-        no = int(re.findall(r"\d+", f.stem)[-1])
-        enf, lf = Path(args.pages_en) / f.name, Path(args.lines) / (f.stem + ".json")
-        lines = json.load(open(lf, encoding="utf-8")) if lf.exists() else []
-        pages.append(Page(no, imread_any(f), imread_any(enf) if enf.exists() else None, lines))
-    if not pages:
-        raise SystemExit(f"기준 화면(page_XX.png)을 찾지 못했습니다: {Path(args.pages_ko).resolve()}  (차시 폴더에서 실행했는지 확인하세요)")
-    words, units = [], []
-    if Path(args.subs_ko).exists():
-        words = [(w["start"], w["end"], w["word"].strip()) for s in json.load(open(args.subs_ko, encoding="utf-8"))["segments"] for w in s.get("words", [])]
-    if Path(args.subs_en).exists():
-        units = json.load(open(args.subs_en, encoding="utf-8"))["units"]
+    def __init__(self, pages, fps):
+        self.pages, self.fps = pages, fps
+        self.w, self.h = RECT[2], RECT[3]
+        self.on_lag = (K_ON - 1) / fps          # 필기로 인정하기까지 늦어지는 시간만큼 시각을 앞당겨 적는다
+        self.kernel_a = np.ones((2 * ATTACH_PX + 1, 2 * ATTACH_PX + 1), np.uint8)
+        self.strokes, self.next_id = {}, 1      # 획 번호 → 기록
+        self.low_since = {}                     # 거의 안 보이게 된 획 → 그렇게 된 시각
+        self.clears, self.snaps, self.visits = [], [], []   # 한꺼번에 지움, 확인용 화면, 페이지 방문 기록
+        self.cur = None                         # 지금 페이지
+        self.S = self.off_cnt = self.prev_strong = None     # 지금 필기인 픽셀, 안 보인 프레임 수, 앞 프레임의 진한 파랑
+        self.entered_t, self.ring, self.snapped = 0.0, deque(maxlen=K_OFF + 2), set()
+        self.frame_ms, self.skipped, self.unknown = [], Counter(), 0
+        self.closed, self.erased = [], []
 
-    cap = cv2.VideoCapture(args.video)
-    if not cap.isOpened():
-        raise SystemExit(f"영상을 열지 못했습니다: {args.video}")
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    if args.start > 0:
-        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, args.start - 2) * 1000)
-    x, y, w, h = RECT
-    on_lag = (K_ON - 1) / fps          # 필기로 인정하기까지 늦어지는 시간만큼 시각을 앞당겨 적는다
-    kernel_a = np.ones((2 * ATTACH_PX + 1, 2 * ATTACH_PX + 1), np.uint8)
-
-    strokes, next_id = {}, 1           # 획 번호 → 기록
-    low_since = {}                     # 거의 안 보이게 된 획 → 그렇게 된 시각
-    clears, snaps, visits = [], [], [] # 한꺼번에 지움, 확인용 화면, 페이지 방문 기록
-    cur = None                         # 지금 페이지
-    S = off_cnt = prev_strong = None   # 지금 필기인 픽셀, 안 보인 프레임 수, 앞 프레임의 진한 파랑
-    entered_t, ring, snapped = 0.0, deque(maxlen=K_OFF + 2), set()
-    first_t, count, frame_ms, skipped, unknown = None, 0, [], Counter(), 0
-
-    def close(st, t):
+    def close(self, st, t):
         st["open"], st["decided"] = False, t
         page = st["_page"]
         if st["px"] < MIN_STROKE_PX:
             st["noise"] = True
-            forget(st)
+            self.forget(st)
         else:
             analyze(st, page)
+            self.closed.append(st)
 
-    def forget(st):
+    def forget(self, st):
         page = st["_page"]
         x0, y0, x1, y1 = st["bbox"]
         sub = page.label[y0:y1, x0:x1]
         sub[sub == st["id"]] = 0
-        page.alive.discard(st["id"]); low_since.pop(st["id"], None)
+        page.alive.discard(st["id"]); self.low_since.pop(st["id"], None)
 
-    def erase(st, t, how):
+    def erase(self, st, t, how):
         if st["open"]:
-            close(st, t)
+            self.close(st, t)
         if not st.get("noise"):
             st["erased"], st["erase_kind"] = t, how
-            forget(st)
+            self.forget(st)
+            self.erased.append(st)
 
-    def snapshot(page, crop, t, why):
-        ids = [i for i in page.alive if not strokes[i]["open"]]
-        if crop is not None and any(i not in snapped for i in ids):
-            snapped.update(ids)
-            snaps.append({"page": page.no, "t": t, "why": why, "ids": sorted(ids), "png": cv2.imencode(".png", crop)[1]})
+    def snapshot(self, page, crop, t, why):
+        ids = [i for i in page.alive if not self.strokes[i]["open"]]
+        if crop is not None and any(i not in self.snapped for i in ids):
+            self.snapped.update(ids)
+            self.snaps.append({"page": page.no, "t": t, "why": why, "ids": sorted(ids), "png": cv2.imencode(".png", crop)[1]})
 
-    def leave(t):
+    def leave(self, t):
+        cur, strokes, ring = self.cur, self.strokes, self.ring
         for i in list(cur.alive):
             if strokes[i]["open"]:
-                close(strokes[i], t)
-        snapshot(cur, ring[-1][1] if ring else None, ring[-1][0] if ring else t, "leave")
-        visits[-1]["end"] = t
+                self.close(strokes[i], t)
+        self.snapshot(cur, ring[-1][1] if ring else None, ring[-1][0] if ring else t, "leave")
+        self.visits[-1]["end"] = t
 
-    while cap.grab():
-        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
-        if t + 1e-3 < args.start: continue
-        if args.end is not None and t >= args.end: break
-        ok, frame = cap.retrieve()
-        if not ok: break
-        if first_t is None: first_t = t
+    def finish(self, t_end):
+        """영상이 끝났을 때: 그리는 중이던 획을 확정하고 마지막 방문을 닫는다."""
+        if self.cur is not None:
+            self.leave(t_end)
+
+    def feed(self, t, crop):
+        """프레임 하나(슬라이드 부분)를 처리한다. 돌려주는 값: 알아본 페이지, 못 알아봤으면 None."""
         tic = time.perf_counter()
-        count += 1
-        crop = frame[y:y + h, x:x + w]
+        pages, strokes, low_since, ring, fps = self.pages, self.strokes, self.low_since, self.ring, self.fps
+        w, h, on_lag = self.w, self.h, self.on_lag
 
         # 1) 지금 화면이 몇 페이지인지
+        cur = self.cur
         small = cv2.resize(crop, SMALL, interpolation=cv2.INTER_AREA); small_blue = blue_mask(small)
         page = cur if cur is not None and cur.similarity(small, small_blue) >= SAME_PAGE else None
         if page is None:
@@ -380,30 +359,31 @@ def main():
             if best.similarity(small, small_blue) >= SAME_PAGE:
                 page = best
         if page is None:               # 전환 중이거나 기준 화면에 없는 화면
-            unknown += 1
-            continue
+            self.unknown += 1
+            return None
         if page is not cur:
             if cur is not None:
-                leave(t)
-            cur = page; cur.visits += 1; entered_t = t
-            visits.append({"page": cur.no, "start": t, "end": None})
-            S = np.zeros((h, w), bool); off_cnt = np.zeros((h, w), np.uint8); prev_strong = None; ring.clear()
+                self.leave(t)
+            cur = self.cur = page; cur.visits += 1; self.entered_t = t
+            self.visits.append({"page": cur.no, "start": t, "end": None})
+            self.S = np.zeros((h, w), bool); self.off_cnt = np.zeros((h, w), np.uint8); self.prev_strong = None; ring.clear()
             for i in cur.alive:        # 전에 그려 둔 획은 다시 보이는지 확인한다
                 strokes[i]["active"] = 0; low_since[i] = t
         if cur.skip:
-            skipped[cur.no] += 1
-            continue
+            self.skipped[cur.no] += 1
+            return cur
+        entered_t, S = self.entered_t, self.S
 
         # 2) 필기인 픽셀 갱신
         strong, weak = blue_masks(crop)
         strong &= ~cur.blue
-        if prev_strong is None:
-            prev_strong = strong; ring.append((t, crop.copy()))
-            continue
-        on2 = strong & prev_strong
-        prev_strong = strong
+        if self.prev_strong is None:
+            self.prev_strong = strong; ring.append((t, crop.copy()))
+            return cur
+        on2 = strong & self.prev_strong
+        self.prev_strong = strong
         stay = strong | (weak & ~cur.weak)
-        off_cnt = np.where(stay, 0, np.minimum(off_cnt, 250) + 1).astype(np.uint8)
+        off_cnt = self.off_cnt = np.where(stay, 0, np.minimum(self.off_cnt, 250) + 1).astype(np.uint8)
         S_new = (S | on2) & (off_cnt < K_OFF)
         added, removed = S_new & ~S, S & ~S_new
         n_removed = int(np.count_nonzero(removed))
@@ -419,11 +399,11 @@ def main():
             n_before = int(np.count_nonzero(S))
             if n_before >= CLEAR_MIN_PX and n_removed >= CLEAR_FRAC * n_before:
                 t_clear = t - K_OFF / fps
-                snapshot(cur, ring[0][1] if ring else None, ring[0][0] if ring else t, "clear")
+                self.snapshot(cur, ring[0][1] if ring else None, ring[0][0] if ring else t, "clear")
                 gone = [i for i in list(cur.alive) if strokes[i]["active"] < ERASE_RATIO * strokes[i]["px"]]
                 for i in gone:
-                    erase(strokes[i], t_clear, "clear")
-                clears.append({"t": t_clear, "page": cur.no, "strokes": sum(1 for i in gone if not strokes[i].get("noise")), "px": n_removed})
+                    self.erase(strokes[i], t_clear, "clear")
+                self.clears.append({"t": t_clear, "page": cur.no, "strokes": sum(1 for i in gone if not strokes[i].get("noise")), "px": n_removed})
 
         # 4) 새로 생긴 픽셀: 다시 보이게 된 획이면 되살리고, 아니면 그리는 중인 획에 붙이거나 새 획으로 만든다
         if added.any():
@@ -444,7 +424,7 @@ def main():
                     x1, y1 = min(w, bx + bw + ATTACH_PX), min(h, by + bh + ATTACH_PX)
                     comp = cc[y0:y1, x0:x1] == k
                     pending.append({"box": [bx, by, bx + bw, by + bh], "area": area, "win": (slice(y0, y1), slice(x0, x1)), "comp": comp,
-                                    "near": cv2.dilate(comp.astype(np.uint8), kernel_a) > 0})
+                                    "near": cv2.dilate(comp.astype(np.uint8), self.kernel_a) > 0})
 
                 def owner(c):
                     """이 조각이 붙을 획: (획, 자란 것으로 볼지). 없으면 None."""
@@ -488,24 +468,71 @@ def main():
                                 put(c, *got); pending.remove(c); moved = True
                     if pending:                       # 어디에도 붙지 않는 조각 중 가장 큰 것부터 새 획으로
                         c = max(pending, key=lambda q: q["area"]); pending.remove(c)
-                        st = {"id": next_id, "page": cur.no, "_page": cur, "t0": t - on_lag, "t1": t - on_lag, "px": 0, "active": 0,
+                        st = {"id": self.next_id, "page": cur.no, "_page": cur, "t0": t - on_lag, "t1": t - on_lag, "px": 0, "active": 0,
                               "open": True, "decided": None, "bbox": list(c["box"]), "erased": None, "erase_kind": "",
                               "at_entry": at_entry, "frames": 0, "tip": [], "tip_prev": [], "tip_t": None}
-                        strokes[next_id] = st; cur.alive.add(next_id); next_id += 1
+                        strokes[self.next_id] = st; cur.alive.add(self.next_id); self.next_id += 1
                         put(c, st, True)
-        S = S_new
+        self.S = S_new
 
         # 5) 다 그린 획 확정, 가려진 채 오래 안 보이는 획은 지워진 것으로 처리
         for i in list(cur.alive):
             st = strokes[i]
             if st["open"] and t - on_lag - st["t1"] >= CLOSE_SEC:
-                close(st, t)
+                self.close(st, t)
         for i, since in list(low_since.items()):
             st = strokes[i]
             if st["_page"] is cur and t - since >= ERASE_SEC:
-                erase(st, max(since, st["t1"]) if since > entered_t else entered_t, "erase" if since > entered_t else "gone")
+                self.erase(st, max(since, st["t1"]) if since > entered_t else entered_t, "erase" if since > entered_t else "gone")
         ring.append((t, crop.copy()))
-        frame_ms.append((time.perf_counter() - tic) * 1000)
+        self.frame_ms.append((time.perf_counter() - tic) * 1000)
+        return cur
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--video", default="lecture01.mp4")
+    ap.add_argument("--pages-ko", default="pages_ko", help="페이지를 알아보는 기준 화면 폴더")
+    ap.add_argument("--pages-en", default="prepared_en", help="영문 화면 폴더 (어느 줄이 다시 쓰였는지 확인. 없으면 글자 인식 결과로 판단)")
+    ap.add_argument("--lines", default="work/lines", help="글자 줄 위치 폴더 (detect_lines.py 결과)")
+    ap.add_argument("--subs-ko", default="subs/ko.json"); ap.add_argument("--subs-en", default="subs/en.json")
+    ap.add_argument("--out", default="ink", help="결과 폴더")
+    ap.add_argument("--start", type=float, default=0.0); ap.add_argument("--end", type=float, default=None)
+    args = ap.parse_args()
+
+    pages = []
+    for f in sorted(Path(args.pages_ko).glob("page_*.png")):
+        no = int(re.findall(r"\d+", f.stem)[-1])
+        enf, lf = Path(args.pages_en) / f.name, Path(args.lines) / (f.stem + ".json")
+        lines = json.load(open(lf, encoding="utf-8")) if lf.exists() else []
+        pages.append(Page(no, imread_any(f), imread_any(enf) if enf.exists() else None, lines))
+    if not pages:
+        raise SystemExit(f"기준 화면(page_XX.png)을 찾지 못했습니다: {Path(args.pages_ko).resolve()}  (차시 폴더에서 실행했는지 확인하세요)")
+    words, units = [], []
+    if Path(args.subs_ko).exists():
+        words = [(w["start"], w["end"], w["word"].strip()) for s in json.load(open(args.subs_ko, encoding="utf-8"))["segments"] for w in s.get("words", [])]
+    if Path(args.subs_en).exists():
+        units = json.load(open(args.subs_en, encoding="utf-8"))["units"]
+
+    cap = cv2.VideoCapture(args.video)
+    if not cap.isOpened():
+        raise SystemExit(f"영상을 열지 못했습니다: {args.video}")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    if args.start > 0:
+        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, args.start - 2) * 1000)
+    x, y, w, h = RECT
+    tr = Tracker(pages, fps)
+    first_t, count = None, 0
+
+    while cap.grab():
+        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        if t + 1e-3 < args.start: continue
+        if args.end is not None and t >= args.end: break
+        ok, frame = cap.retrieve()
+        if not ok: break
+        if first_t is None: first_t = t
+        count += 1
+        tr.feed(t, frame[y:y + h, x:x + w])
         if count % int(fps * 300) == 0:
             print(f"  {count / fps / 60:.0f}분 분량 처리", flush=True)
 
@@ -513,8 +540,9 @@ def main():
     if first_t is None:
         raise SystemExit("처리한 프레임이 없습니다. --start, --end 값을 확인하세요.")
     t_end = first_t + count / fps
-    if cur is not None:
-        leave(t_end)
+    tr.finish(t_end)
+    strokes, clears, snaps, visits = tr.strokes, tr.clears, tr.snaps, tr.visits
+    frame_ms, skipped, unknown = tr.frame_ms, tr.skipped, tr.unknown
 
     # ---------- 정리: 번호 다시 매기기, 묶음, 발화 ----------
     kept = sorted((s for s in strokes.values() if not s.get("noise") and "shape" in s), key=lambda s: (s["t0"], s["id"]))

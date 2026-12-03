@@ -26,6 +26,7 @@ lecture-L10n/
 │  ├─ dub.py                  [더빙] 영어 음성 합성, 시간 맞춰 영상에 입히기
 │  ├─ ink_events.py           [필기] 필기를 획 단위로 떼어 표 만들기 (언제·어디에·어떤 글자 위에)
 │  ├─ move_ink.py             [필기] 한글 단어에 친 필기를 영문 화면의 맞는 영어 구 자리로 옮겨 그리기
+│  ├─ realtime_ink.py         [필기] 실시간 시뮬레이션 (영상을 한 번만 읽으며 추적 → 짝 요청 → 옮겨 그리기)
 │  └─ screen/
 │     ├─ detect_lines.py      화면에서 글자 줄 위치 찾기 (Tesseract)
 │     ├─ render_en.py         한국어 줄을 지우고 같은 자리에 영어 써넣기
@@ -46,7 +47,7 @@ lecture-L10n/
 │     ├─ dub/                 더빙 결과 (say.json, en.wav, report.csv)
 │     ├─ ink/                 필기 이벤트 결과 (events.csv, events.json, clears.csv, summary.txt, check/)
 │     ├─ align/               대응표 결과 (page_XX.json, page_XX.csv, page_XX_strokes.csv, check/)
-│     ├─ runs/                2번 실행 결과 (실행마다 rt_<모델> 폴더)
+│     ├─ runs/                2번 실행 결과 (실행마다 rt_<모델> 폴더), 필기 실시간 실행 결과 (rt_ink_<pairs> 폴더)
 │     ├─ work/                중간 산출물 (확인용 이미지, 줄 위치, 시험용 장면)
 │     └─ meeting/             미팅에서 보여줄 자료 (00_README.md에 순서)
 ├─ meeting_4-4/               4차 미팅 작업 묶음 (과제별 스크립트·결과 복사본, 00_README.md에 설명)
@@ -390,6 +391,43 @@ python ..\..\scripts\move_ink.py --delay 4 --pairs-live --pairs-log work\pairs_l
 - 한 획이 동그라미와 밑줄을 함께 그린 경우는 구마다 조각으로 나뉘어 동그라미가 끊길 수 있다.
 - 구의 양 끝 밖으로 10픽셀보다 더 나간 필기는 옮기면서 잘린다.
 - 긴 구 안의 글자 하나에만 친 동그라미처럼 짝을 찾지 못한 획은 제자리에 남는다.
+
+## 필기: 한 번에 돌리기 (실시간 시뮬레이션)
+
+위의 네 단계(이벤트 표 → 짝 목록 → 대응표 → 옮겨 그리기)를 한 프로그램에서 한다.
+영상을 앞에서부터 한 번만 읽으면서 프레임마다 페이지 확인, 필기 추적, 옮겨 그리기를 하고, 화면을 `--delay`초 늦춰 내보낸다. 미리 만든 필기 표는 쓰지 않는다.
+
+```
+python ..\..\scripts\realtime_ink.py --pairs api
+python ..\..\scripts\realtime_ink.py --pairs api --start 12 --end 300
+python ..\..\scripts\realtime_ink.py --pairs prepared
+python ..\..\scripts\realtime_ink.py --pairs replay --pairs-log work\pairs_live
+```
+
+| 옵션 | 뜻 |
+| --- | --- |
+| --pairs | 짝 목록을 어디서 얻는지. api: 새 페이지가 뜨면 그 자리에서 Claude API에 요청(기본), prepared: 수업 전에 만든 `align`의 대응표, replay: 저장된 응답과 그때 걸린 시간(시험용) |
+| --pairs-log | replay에서 읽을 `make_pairs.py` 기록 폴더 (기본 work\pairs_live) |
+| --model, --effort | api에서 쓸 모델과 생각하는 양 (기본 claude-opus-5-5) |
+| --delay | 학생 화면을 늦춰 내보내는 시간(초). 기본 4 |
+| --start, --end | 처리할 구간(초). 빼면 영상 전체 |
+| --name | 결과 폴더 이름 (기본 rt_ink_<pairs>) |
+
+결과는 `runs\rt_ink_<pairs>` 폴더에 생긴다.
+
+- `out.mp4`: 영문 화면 + 옮긴 필기
+- `strokes.csv`: 획마다 언제 대상이 정해졌고 어느 영어 구로 옮겼는지, 제자리에 보인 시간
+- `pages.csv`: 페이지마다 처음 뜬 시각, 짝 목록이 준비된 시각, 요청 횟수
+- `summary.txt`: 집계와 프레임 처리 시간
+- `pairs\`, `align\`: 받은 응답과 그것으로 만든 대응표
+
+동작:
+
+- 짝 목록은 페이지가 처음 뜬 순간 요청한다. 응답을 기다리는 동안에도 필기 추적과 화면 내보내기는 계속한다.
+- 응답이 와서 대응표가 만들어지면 그때까지 쌓인 획을 한꺼번에 옮긴다. 페이지마다 따로 기다리므로 앞 페이지의 응답이 늦어도 뒤 페이지는 밀리지 않는다.
+- 요청이 걸려 있는 동안은 영상 시각이 실제 시각보다 앞서 가지 않게 기다린다. 응답은 "요청한 영상 시각 + 실제로 걸린 시간"부터 쓴다.
+- 요청이 실패하면 그 페이지의 필기는 제자리에 두고 계속 간다.
+- 영어 구의 위치는 `prepared_en`을 만든 컴퓨터와 글꼴이 같아야 맞는다. 다르면 실행 중에 알려 준다.
 
 ## 새 차시 추가
 

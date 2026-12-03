@@ -10,7 +10,7 @@
 | 과제 | 폴더 | 상태 |
 | --- | --- | --- |
 | 1. 번역 음성·자막 입히기 | 1_subtitles | 전사, 영어 번역, 자막 입히기, 더빙 완료 |
-| 2. 강의 내용에 맞춘 필기 입히기 | 2_ink | 필기 이벤트 표, 짝 목록, 대응표, 옮겨 그리기 완료 (2~9페이지, 47분 전체). 짝 목록을 수업 중에 받는 경우도 만듦 |
+| 2. 강의 내용에 맞춘 필기 입히기 | 2_ink | 필기 이벤트 표, 짝 목록, 대응표, 옮겨 그리기 완료 (2~9페이지, 47분 전체). 짝 목록을 수업 중에 받는 경우와, 전체를 한 번에 도는 프로그램도 만듦 |
 
 ## 1. 번역 음성·자막 입히기 (1_subtitles)
 
@@ -109,6 +109,7 @@ python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
 | 짝 목록 | scripts/make_pairs.py | 어느 한국어 구가 어느 영어 구인지 Claude API에 물어 적음 (수업 전에 페이지마다 한 번) | input/align_spec.json |
 | 대응표 | scripts/align_phrases.py | 짝마다 양쪽 화면에서의 위치를 기록 | result/align/ |
 | 옮겨 그리기 | scripts/move_ink.py | 필기를 영어 구 자리로 옮겨 그림 | out_en_ink.mp4 |
+| 한 번에 돌리기 | scripts/realtime_ink.py | 위 네 단계를 영상을 한 번만 읽으며 한 프로그램에서 함 | realtime_full.mp4 |
 
 ### 먼저 볼 것
 
@@ -119,6 +120,8 @@ python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
 `ink_still_0159.jpg`, `ink_still_1803.jpg`, `ink_still_3317.jpg`: 같은 비교를 한 장면으로 본 것 (2·7·8페이지).
 
 `compare_ink_live_p7.mp4` (47초), `out_en_ink_live.mp4` (47분 38초): 짝 목록을 수업 전에 준비하지 않고 수업 중에 API로 받는 경우. 아래 "짝 목록을 수업 중에 받는 경우"에 설명이 있다.
+
+`realtime_api_first5min.mp4` (4분 48초), `realtime_full.mp4` (47분 38초): 위 단계를 한 프로그램으로 합쳐, 영상을 한 번만 읽으며 만든 결과. 아래 "한 번에 도는 프로그램"에 설명이 있다.
 
 ### 결과
 
@@ -151,6 +154,21 @@ python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
 - 요청은 영상 처리 도중이 아니라 페이지별로 먼저 보냈고, 그때 걸린 시간을 "페이지가 뜬 시각 + 응답 시간"으로 넣어 합성했다
 - `compare_ink_live_p7.mp4`: 아래 왼쪽이 수업 전에 준비한 경우, 아래 오른쪽이 수업 중에 받은 경우. 짝을 찾는 중인지 준비됐는지가 화면 이름표에 표시된다
 
+### 한 번에 도는 프로그램
+
+`scripts/realtime_ink.py`. 위의 네 단계를 한 프로그램으로 합쳤다. 영상을 앞에서부터 한 번만 읽으면서 프레임마다 페이지 확인, 필기 추적, 옮겨 그리기를 하고, 새 페이지가 뜨면 그 자리에서 짝 목록을 요청한다. 미리 만든 필기 표는 쓰지 않는다.
+
+| 결과 영상 | 구간 | 짝 목록 | 결과 |
+| --- | --- | --- | --- |
+| realtime_api_first5min.mp4 | 00:12~05:00 | 도는 중에 실제 API 호출 (2~5페이지, 요청 4번) | 옮길 대상 50획 중 49획을 옮김. 모두 처음부터 영어 자리 |
+| realtime_api_p7.mp4 | 16:20~17:10 | 도는 중에 실제 API 호출 (요청 2번, 27초) | 짝이 올 때까지 쌓인 6획 중 5획을 한꺼번에 옮김 |
+| realtime_full.mp4 | 47분 전체 | 앞에서 받은 실제 응답과 걸린 시간을 넣음 | 216획을 옮김. 204획(94%)이 처음부터 영어 자리 |
+
+- 단계별로 나눠 만든 결과(`out_en_ink_live.mp4`)와 같다. 전체 실행에서 같은 216획이 같은 영어 구로 옮겨졌고, 65개 시각의 화면을 비교하면 옮긴 선의 굵기가 조금 다른 곳 말고는 같다
+- 처리 시간: 프레임당 평균 17ms. 한 프레임에 쓸 수 있는 67ms를 넘긴 프레임은 42,872장 중 6장이다 (최대 170ms). 47분 영상을 13분에 처리했다
+- 짝 목록은 페이지마다 따로 기다린다. 응답을 기다리는 동안에도 필기 추적과 화면 내보내기는 계속한다
+- 전체를 실제 API와 함께 한 번에 돌린 것은 아니다. 실제 호출은 위의 두 구간에서만 했다
+
 ### 정한 것
 
 - 필기는 그은 그대로 옮긴다. 그때의 발화는 표에 기록만 하고, 필기 범위를 넓히는 데는 쓰지 않는다
@@ -158,8 +176,9 @@ python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
 
 ### 한계
 
-- 영상을 앞에서부터 한 번만 읽는 프로그램은 아직 아니다. 이벤트 표를 먼저 만들고, 그 표의 시각을 지켜 합성했다
-- 짝 목록은 수업 전에 슬라이드마다 만들어 둬야 한다. API가 만든 짝(3~9페이지)은 글자가 화면에 있는지만 스크립트로 확인한 것이라, 뜻이 맞는지는 검토가 필요하다
+- 입력은 녹화 영상이다. 실제 수업 화면을 바로 받아 처리하는 것은 해 보지 않았다
+- 영문 화면은 수업 전에 번역해 만들어 둔 것이다. 번역까지 수업 중에 하는 경우는 해 보지 않았다
+- API가 만든 짝은 글자가 화면에 있는지만 스크립트로 확인한 것이라, 뜻이 맞는지는 검토가 필요하다
 - 짝을 찾지 못한 15획은 한국어 자리에 남아 영문 화면에서 어긋나 보인다
 - 동그라미와 밑줄을 한 획으로 그린 경우 동그라미가 끊긴다
 - 표지는 파란 배경이라 필기를 가려내지 못한다
@@ -183,6 +202,8 @@ python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
 | ink_still_live_1643.jpg, ink_still_live_1648.jpg | 7페이지에서 짝이 오기 전과 온 뒤의 장면 |
 | result/pairs_live/ | 수업 중에 받은 짝 목록(align_spec.json), 페이지별 응답과 걸린 시간(page_XX.json), 그 짝으로 만든 대응표(align/) |
 | result/move_ink_report_live.csv | 위 경우에 획마다 짝이 준비된 시각과 제자리에 보인 시간 |
+| realtime_api_first5min.mp4, realtime_api_p7.mp4, realtime_full.mp4 | 한 번에 도는 프로그램의 결과 영상 (처음 5분, 7페이지 시작, 전체) |
+| result/realtime/ | 위 세 실행의 기록. 획별 결과(strokes.csv), 페이지별 짝 준비 시각(pages.csv), 집계와 처리 시간(summary.txt), 받은 응답과 대응표 |
 
 ### 실행 순서 (lessons\w01-1 에서)
 
@@ -194,7 +215,7 @@ python ..\..\scripts\move_ink.py --delay 4
 python ..\..\scripts\move_ink.py --start 985 --end 1086 --compare 4 --stills 1083 --out out\compare_ink_p7.mp4
 ```
 
-API 키는 `make_pairs.py`에만 필요하다.
+API 키는 `make_pairs.py`와 `realtime_ink.py --pairs api`에 필요하다.
 
 짝 목록을 수업 중에 받는 경우는 짝을 따로 받아서 쓴다.
 
@@ -202,4 +223,11 @@ API 키는 `make_pairs.py`에만 필요하다.
 python ..\..\scripts\screen\make_pairs.py --redo --align work\pairs_live\align_spec.json --work work\pairs_live
 python ..\..\scripts\screen\align_phrases.py --align work\pairs_live\align_spec.json --out work\pairs_live\align
 python ..\..\scripts\move_ink.py --delay 4 --pairs-live --pairs-log work\pairs_live --align-live work\pairs_live\align
+```
+
+한 번에 도는 프로그램은 스크립트 하나로 실행한다. 결과는 `runs\rt_ink_api`에 생긴다.
+
+```
+python ..\..\scripts\realtime_ink.py --pairs api
+python ..\..\scripts\realtime_ink.py --pairs api --start 12 --end 300
 ```

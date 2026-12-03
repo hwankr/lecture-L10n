@@ -316,6 +316,25 @@ def strokes_on_pairs(events, page_no, paras):
     return rows
 
 
+def build_table(img, infos, entries):
+    """한 페이지의 짝 목록(align_spec.json의 한 페이지)에 위치를 붙여 대응표를 만든다. 돌려주는 값: 문단 목록, 확인할 점."""
+    paras, next_id, notes = [], 1, []
+    for ent in entries:
+        info = next((q for q in infos if q["lines"] == ent["lines"]), None)
+        if info is None:
+            notes.append(f"문단 {ent['lines']}: screen_spec.json에서 lines가 같은 문단을 찾지 못해 건너뜀"); continue
+        try:
+            pa = align_para(img, info, ent["ko"], ent["pairs"], next_id)
+        except AlignError as e:
+            notes.append(f"문단 {ent['lines']}: {e}. 이 문단은 건너뜀"); continue
+        next_id += len(pa["pairs"])
+        notes += [f"문단 {ent['lines']} {q}" for q in pa["problems"]]
+        if pa["word_fit"] > FIT_WARN:
+            notes.append(f"문단 {ent['lines']}: 나눈 단어의 폭이 글자 수와 맞지 않음 (어긋남 {pa['word_fit']}). 띄어쓰기를 확인해야 함")
+        paras.append(pa)
+    return paras, notes
+
+
 def load_page(name, args_pages, args_lines, spec):
     """페이지 하나: 한국어 화면, 다시 써넣은 영문 화면, 문단 정보."""
     img = render_en.clean_ink(imread_any(Path(args_pages) / f"{name}.png"))
@@ -350,20 +369,7 @@ def main():
             print(f"  [주의] {name}: 지금 다시 써넣은 영문 화면이 {prep}와 다릅니다 (글꼴이 다른 컴퓨터에서 만든 화면일 수 있음). "
                   f"기록한 영어 위치는 지금 써넣은 화면 기준이므로, render_en.py로 {args.prepared}를 다시 만들어 맞추세요.")
 
-        paras, next_id, notes = [], 1, []
-        for ent in entries:
-            info = next((q for q in infos if q["lines"] == ent["lines"]), None)
-            if info is None:
-                notes.append(f"문단 {ent['lines']}: screen_spec.json에서 lines가 같은 문단을 찾지 못해 건너뜀"); continue
-            try:
-                pa = align_para(img, info, ent["ko"], ent["pairs"], next_id)
-            except AlignError as e:
-                notes.append(f"문단 {ent['lines']}: {e}. 이 문단은 건너뜀"); continue
-            next_id += len(pa["pairs"])
-            notes += [f"문단 {ent['lines']} {q}" for q in pa["problems"]]
-            if pa["word_fit"] > FIT_WARN:
-                notes.append(f"문단 {ent['lines']}: 나눈 단어의 폭이 글자 수와 맞지 않음 (어긋남 {pa['word_fit']}). 띄어쓰기를 확인해야 함")
-            paras.append(pa)
+        paras, notes = build_table(img, infos, entries)
 
         all_pairs = [p for pa in paras for p in pa["pairs"]]
         json.dump({"page": name, "size": [img.shape[1], img.shape[0]], "en_same_as_prepared": same, "paras": paras},
