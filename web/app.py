@@ -1,0 +1,139 @@
+"""
+웹 틀: 강의 영상과 한국어 강의자료를 올리면 전체 실행(run_all.py)을 돌리고, 진행 상태와 결과를 보여 준다.
+
+사용법 (프로젝트 폴더에서):
+    python web\\app.py                  http://127.0.0.1:8000 을 브라우저로 연다
+    python web\\app.py --port 8080
+    python web\\app.py --demo           실제 단계 대신 몇 초짜리 가짜 단계로 화면만 돌려 본다 (API 키, 요금, 설치 필요 없음)
+
+하는 일:
+    - 새 차시: 이름을 정하고 영상(MP4)과 강의자료(PPTX)를 올리면 lessons\\<이름> 폴더에 lecture01.mp4, slides_ko.pptx로 저장한다.
+    - 실행: python scripts\\run_all.py --lesson <폴더> 를 따로 도는 프로세스로 띄운다 (runner.py). 한 번에 한 차시만 돌고 나머지는 줄을 선다.
+    - 진행 상태: run_all.py가 적는 work\\run_all\\status.json과 단계별 로그를 읽어 보여 준다.
+    - 결과: 영문 강의자료와 합본 영상을 화면에서 보고 내려받는다.
+
+주소:
+    GET  /api/lessons                         차시 목록과 상태
+    POST /api/lessons                         새 차시 폴더 만들기 {"name": "w01-2"}
+    GET  /api/lessons/<이름>                   차시 하나의 상태 (단계, 입력, 결과, 로그 끝부분)
+    PUT  /api/lessons/<이름>/inputs/<종류>      입력 올리기. 종류는 video, slides, terms. 본문이 파일 내용 그대로다
+    POST /api/lessons/<이름>/run               실행 (대기 줄에 넣기). 멈췄거나 실패한 차시는 그 단계부터 이어서 한다
+    POST /api/lessons/<이름>/stop              멈추기 (대기 중이면 줄에서 빼기)
+    GET  /api/lessons/<이름>/logs/<단계|run>    단계별 로그, 전체 실행 로그
+    GET  /api/lessons/<이름>/files/<경로>       결과 파일 (?download=1 이면 내려받기)
+
+로그인이 없다. 기본으로 이 컴퓨터(127.0.0.1)에서만 열린다. 실행하면 API 요금이 나가므로 --host로 밖에 열 때는 주의한다.
+"""
+import argparse
+import re
+import sys
+from pathlib import Path
+
+from flask import Flask, Response, abort, jsonify, request, send_file
+
+from jobs import Jobs, Refused, read_bytes
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+MARK = "l10n-web"   # 상태를 바꾸는 요청에 화면이 붙이는 머리말 값
+
+
+def create_app(jobs, local_only=True, demo=False):
+    app = Flask(__name__, static_folder=str(HERE / "static"), static_url_path="/static")
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0   # 화면 파일을 고치면 새로 고침만으로 보이게
+    app.json.ensure_ascii = False
+
+    @app.before_request
+    def guard():
+        # 다른 웹 페이지가 사용자 브라우저를 통해 이 서버에 실행을 시키지 못하게 한다.
+        if local_only and re.sub(r":\d+$", "", request.host) not in LOCAL_HOSTS:
+            abort(403)
+        if request.method not in ("GET", "HEAD") and request.headers.get("X-Requested-With") != MARK:
+            abort(403)
+
+    @app.errorhandler(Refused)
+    def refused(e):
+        return jsonify(error=str(e), **e.extra), e.code
+
+    @app.get("/")
+    def index():
+        return app.send_static_file("index.html")
+
+    @app.get("/api/lessons")
+    def lessons():
+        return jsonify(lessons=jobs.summaries(), folder=str(jobs.lessons), demo=demo)
+
+    @app.post("/api/lessons")
+    def create():
+        name = (request.get_json(silent=True) or {}).get("name", "")
+        jobs.create(name)
+        return jsonify(name=name), 201
+
+    @app.get("/api/lessons/<name>")
+    def lesson(name):
+        return jsonify(jobs.view(name))
+
+    @app.put("/api/lessons/<name>/inputs/<kind>")
+    def put_input(name, kind):
+        return jsonify(size=jobs.save_input(name, kind, request.stream))
+
+    @app.post("/api/lessons/<name>/run")
+    def run(name):
+        jobs.enqueue(name)
+        return jsonify(jobs.view(name))
+
+    @app.post("/api/lessons/<name>/stop")
+    def stop(name):
+        jobs.stop(name)
+        return jsonify(jobs.view(name))
+
+    @app.get("/api/lessons/<name>/logs/<which>")
+    def log(name, which):
+        return Response(read_bytes(jobs.log_path(name, which)), content_type="text/plain; charset=utf-8")
+
+    @app.get("/api/lessons/<name>/files/<path:rel>")
+    def output(name, rel):
+        path = jobs.output_path(name, rel)
+        return send_file(path, conditional=True, as_attachment="download" in request.args,
+                         download_name=f"{name}_{path.name}")
+
+    return app
+
+
+def main():
+    ap = argparse.ArgumentParser(description="강의 영상과 강의자료를 올리면 전체 실행을 돌리고 진행 상태와 결과를 보여 주는 웹 틀.")
+    ap.add_argument("--host", default="127.0.0.1", help="듣는 주소 (기본 127.0.0.1: 이 컴퓨터에서만 열린다)")
+    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--lessons", default=None, help="차시 폴더들을 두는 곳 (기본: 프로젝트의 lessons)")
+    ap.add_argument("--scripts", default=None, help="run_all.py가 있는 폴더 (기본: 프로젝트의 scripts)")
+    ap.add_argument("--demo", action="store_true",
+                    help="실제 단계 대신 몇 초짜리 가짜 단계로 돌린다. 차시는 web\\demo\\lessons에 따로 둔다")
+    args = ap.parse_args()
+    for stream in (sys.stdout, sys.stderr):   # 윈도우 콘솔이 못 그리는 글자가 있어도 멈추지 않게
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:   # noqa: BLE001
+            pass
+
+    scripts = Path(args.scripts) if args.scripts else (HERE / "demo" if args.demo else ROOT / "scripts")
+    lessons = Path(args.lessons) if args.lessons else (HERE / "demo" / "lessons" if args.demo else ROOT / "lessons")
+    jobs = Jobs(lessons, scripts)
+    jobs.start()
+    local_only = args.host in ("127.0.0.1", "localhost", "::1")
+    app = create_app(jobs, local_only=local_only, demo=args.demo)
+
+    shown = "localhost" if args.host in ("0.0.0.0", "::") else args.host
+    print(f"강의 현지화 웹: http://{shown}:{args.port}")
+    print(f"차시 폴더: {jobs.lessons}")
+    if args.demo:
+        print("시험 모드: 실제 단계 대신 가짜 단계를 돌린다 (결과 파일은 올린 파일의 사본).")
+    if not local_only:
+        print("주의: 로그인이 없다. 이 주소에 닿는 누구나 파일을 올리고 실행(API 요금)을 시킬 수 있다.")
+    print("끄려면 Ctrl+C. 돌고 있는 실행은 서버를 꺼도 계속되고, 다시 켜면 이어서 보인다.\n")
+    app.run(host=args.host, port=args.port, threaded=True, debug=False, use_reloader=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

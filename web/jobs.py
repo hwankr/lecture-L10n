@@ -1,0 +1,465 @@
+"""
+작업 목록: 차시 폴더들의 상태를 읽고, 전체 실행을 한 번에 하나씩 차례로 돌린다. (app.py가 쓴다)
+
+차시 하나 = 차시들을 두는 폴더(기본 lessons) 아래의 폴더 하나. run_all.py가 쓰는 차시 폴더 그대로다.
+상태는 모두 파일에서 읽는다. 웹 서버가 기억하는 것은 대기 줄뿐이고, 그것도 차시 폴더에 표시를 남겨 서버를 다시 켜면 되살린다.
+
+    <차시>/work/run_all/status.json   run_all.py가 적는 단계별 상태
+    <차시>/work/run_all/NN_이름.log    단계별 출력
+    <차시>/work/web/job.json          감독 프로세스(runner.py)가 적는 실행 상태
+    <차시>/work/web/run.log           run_all.py가 화면에 찍는 내용 전체
+    <차시>/work/web/queued            대기 줄에 있다는 표시 (넣은 시각)
+    <차시>/work/web/stop              멈추라는 표시
+
+실행 중이 아닐 때 단계가 어디까지 됐는지는 run_all.py --list와 같은 방법으로 판단한다 (run_all.py의 함수를 그대로 부른다).
+그래서 웹을 거치지 않고 명령줄에서 돌린 차시도 같은 상태로 보인다.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
+RESERVED = {"con", "prn", "aux", "nul"} | {f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10)}   # 윈도우에서 폴더 이름으로 못 쓰는 것
+STALE = 10.0      # 감독 프로세스의 살아 있음 표시(beat)가 이보다 오래되면 죽은 것으로 본다 (초)
+PLAN_TTL = 2.0    # 단계 판단을 다시 하지 않고 쓰는 시간 (초)
+PPTX = "slides_ko.pptx"
+TERMS = "terms_ko.txt"
+
+OUTPUT_LABELS = {
+    "slides_en.pptx": ("영문 강의자료", "번역하고 레이아웃을 보정한 PPTX"),
+    "out/out_en_ink_dub.mp4": ("영어 음성", "영문 화면 + 옮긴 필기 + 영어 자막 + 영어 음성"),
+    "out/out_en_ink_dub_bg.mp4": ("영어 음성 + 원래 소리", "영문 화면 + 옮긴 필기 + 영어 자막 + 영어 음성, 원래 강의 소리를 작게 깐 것"),
+    "out/out_en_ink_subs.mp4": ("자막만", "영문 화면 + 옮긴 필기 + 영어 자막, 소리는 원래 강의"),
+}
+
+
+class Refused(Exception):
+    """받아들일 수 없는 요청. code는 HTTP 상태 코드, extra는 응답에 함께 넣을 것."""
+
+    def __init__(self, message, code=409, **extra):
+        super().__init__(message)
+        self.code, self.extra = code, extra
+
+
+def now():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def seconds_between(start, end=None):
+    """ISO 시각 문자열 사이의 초. end를 빼면 지금까지."""
+    try:
+        a = datetime.fromisoformat(start)
+        b = datetime.fromisoformat(end) if end else datetime.now()
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, round((b - a).total_seconds(), 1))
+
+
+def read_bytes(path, last=None):
+    """파일을 읽는다 (last를 주면 끝의 그만큼만)."""
+    with open(path, "rb") as f:
+        if last:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - last))
+        return f.read()
+
+
+def read_json(path):
+    """상태 파일(status.json, job.json)을 읽는다. 없으면 None.
+    윈도우에서는 읽으려고 열어 둔 순간에 쓰는 쪽이 파일을 바꿔 넣지(os.replace) 못하고, 바꿔 넣는 순간에는 읽지 못한다.
+    그래서 쓰는 쪽(run_all.py의 Status.save, runner.py의 write_json)도, 읽는 이쪽도 잠깐 뒤에 다시 한다."""
+    for _ in range(5):
+        try:
+            return json.loads(read_bytes(path).decode("utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            time.sleep(0.03)
+    return None
+
+
+def tail(path, lines):
+    """로그 파일의 끝 몇 줄."""
+    try:
+        text = read_bytes(path, last=64_000).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    return "\n".join(text.splitlines()[-lines:])
+
+
+def has_file(path):
+    return path.is_file() and path.stat().st_size > 0
+
+
+def check_upload(kind, path):
+    """올린 파일이 맞는 종류인지 본다. 아니면 이유를 돌려준다. 용어 힌트는 UTF-8로 고쳐 쓴다."""
+    if kind == "video":
+        with open(path, "rb") as f:
+            if f.read(12)[4:8] != b"ftyp":
+                return "MP4 영상이 아닙니다."
+    elif kind == "slides":
+        try:
+            with zipfile.ZipFile(path) as z:
+                if "ppt/presentation.xml" not in z.namelist():
+                    return "PowerPoint(.pptx) 파일이 아닙니다."
+        except zipfile.BadZipFile:
+            return "PowerPoint(.pptx) 파일이 아닙니다. (.ppt 파일은 PowerPoint에서 .pptx로 저장해서 올립니다)"
+    elif kind == "terms":
+        raw = path.read_bytes()
+        for enc in ("utf-8-sig", "cp949"):   # 메모장에서 ANSI로 저장한 파일도 받는다
+            try:
+                text = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            return "용어 힌트를 읽지 못했습니다. UTF-8로 저장해서 올립니다."
+        path.write_text(text.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
+    return ""
+
+
+class Jobs:
+    def __init__(self, lessons, scripts, video="lecture01.mp4"):
+        self.lessons = Path(lessons).resolve()
+        self.scripts = Path(scripts).resolve()
+        self.video = video
+        self.lessons.mkdir(parents=True, exist_ok=True)
+        sys.path.insert(0, str(self.scripts))
+        import run_all   # 단계 목록과, 어디까지 됐는지의 판단을 run_all.py의 것 그대로 쓴다
+        self.run_all = run_all
+        self.inputs = [
+            dict(kind="video", file=video, label="강의 영상", accept=".mp4", required=True),
+            dict(kind="slides", file=PPTX, label="한국어 강의자료", accept=".pptx", required=True),
+            dict(kind="terms", file=TERMS, label="용어 힌트", accept=".txt", required=False),
+        ]
+        self.lock = threading.RLock()        # 대기 줄과 지금 띄운 감독 프로세스
+        self.plan_lock = threading.Lock()
+        self.plans = {}                      # 차시 이름 → (판단한 시각, 결과)
+        self.queue = []
+        self.proc, self.proc_name = None, None
+
+    # ---------- 차시 폴더 ----------
+
+    def names(self):
+        return sorted(p.name for p in self.lessons.iterdir() if p.is_dir() and NAME_RE.fullmatch(p.name))
+
+    def dir(self, name):
+        if not NAME_RE.fullmatch(name) or not (self.lessons / name).is_dir():
+            raise Refused(f"없는 차시입니다: {name}", 404)
+        return self.lessons / name
+
+    def create(self, name):
+        if not NAME_RE.fullmatch(name or "") or name.lower() in RESERVED:
+            raise Refused("차시 이름은 영문, 숫자, -, _ 만 쓰고 영문이나 숫자로 시작합니다 (40자까지).", 400)
+        try:
+            (self.lessons / name).mkdir()
+        except FileExistsError:
+            raise Refused(f"이미 있는 차시 이름입니다: {name}") from None
+
+    def save_input(self, name, kind, stream):
+        """올린 파일을 차시 폴더에 정해진 이름으로 저장한다. 다 받고 확인한 뒤에야 제 이름이 된다."""
+        lesson = self.dir(name)
+        spec = next((s for s in self.inputs if s["kind"] == kind), None)
+        if spec is None:
+            raise Refused(f"없는 입력 종류입니다: {kind}", 404)
+        if self.run_state(name)[0] or name in self.queue:
+            raise Refused("실행 중이거나 대기 중인 차시의 입력은 바꿀 수 없습니다.")
+        dest = lesson / spec["file"]
+        if dest.exists():
+            raise Refused(f"{spec['label']}은(는) 이미 있습니다. 입력을 바꾸려면 새 차시를 만듭니다.")
+        part = dest.with_name(dest.name + ".part")
+        size = 0
+        try:
+            with open(part, "wb") as f:
+                while chunk := stream.read(1 << 20):
+                    f.write(chunk)
+                    size += len(chunk)
+            why = "빈 파일입니다." if size == 0 else check_upload(kind, part)
+            if why:
+                raise Refused(why, 400)
+            os.replace(part, dest)
+        finally:
+            part.unlink(missing_ok=True)   # 올리다 끊겼거나 맞지 않는 파일
+        self.plans.pop(name, None)
+        return dest.stat().st_size
+
+    def missing_inputs(self, lesson):
+        """실행하려면 더 올려야 하는 입력의 이름. 강의자료는 손으로 준비한 ko 폴더와 screen_spec.json으로 대신할 수 있다."""
+        ex = self.run_all.exists
+        missing = []
+        if not ex(lesson, self.video):
+            missing.append("강의 영상")
+        if not ex(lesson, PPTX) and not (ex(lesson, "ko/") and ex(lesson, "screen_spec.json")):
+            missing.append("한국어 강의자료")
+        return missing
+
+    # ---------- 실행 ----------
+
+    def run_state(self, name):
+        """(실행 중인지, 지금 도는 실행의 job.json, 마지막으로 남은 job.json)"""
+        job = read_json(self.lessons / name / "work" / "web" / "job.json")
+        with self.lock:
+            mine = self.proc is not None and self.proc_name == name and self.proc.poll() is None
+            same = bool(mine and job and job.get("pid") == self.proc.pid)
+        if job and job.get("state") == "running" and (same or time.time() - job.get("beat", 0) < STALE):
+            return True, job, job
+        if mine and not same:
+            return True, None, job   # 감독 프로세스가 막 떠서 아직 job.json을 쓰지 않았다
+        return False, None, job
+
+    def enqueue(self, name):
+        lesson = self.dir(name)
+        with self.lock:
+            if self.run_state(name)[0] or name in self.queue:
+                raise Refused("이미 실행 중이거나 대기 중입니다.")
+            self.plans.pop(name, None)
+            missing = self.missing_inputs(lesson)
+            if missing:
+                raise Refused("입력 파일을 먼저 올려야 합니다: " + ", ".join(missing))
+            _, problems, todo = self.plan(name, lesson)
+            if not todo:
+                raise Refused("실행할 단계가 없습니다. 모든 결과가 이미 있습니다.")
+            if problems:
+                raise Refused("시작하기 전에 고쳐야 할 것이 있습니다.", problems=problems)
+            web = lesson / "work" / "web"
+            web.mkdir(parents=True, exist_ok=True)
+            (web / "queued").write_text(now(), encoding="utf-8")
+            self.queue.append(name)
+
+    def stop(self, name):
+        lesson = self.dir(name)
+        with self.lock:
+            if name in self.queue:   # 아직 시작하지 않았으면 줄에서만 뺀다
+                self.queue.remove(name)
+                (lesson / "work" / "web" / "queued").unlink(missing_ok=True)
+                return
+        if not self.run_state(name)[0]:
+            raise Refused("실행 중이 아닙니다.")
+        (lesson / "work" / "web" / "stop").write_text(now(), encoding="utf-8")   # 감독 프로세스가 보고 끈다
+
+    def start(self):
+        """서버를 끄기 전에 대기 중이던 차시를 다시 줄에 세우고, 줄을 돌리기 시작한다."""
+        marks = []
+        for name in self.names():
+            mark = self.lessons / name / "work" / "web" / "queued"
+            if mark.is_file():
+                marks.append((mark.read_text(encoding="utf-8").strip(), name))
+        self.queue = [name for _, name in sorted(marks)]
+        threading.Thread(target=self._work, daemon=True).start()
+
+    def _work(self):
+        while True:
+            time.sleep(0.5)
+            try:
+                self._start_next()
+            except Exception:   # noqa: BLE001  (한 번 실패해도 줄은 계속 돌린다)
+                traceback.print_exc()
+
+    def _start_next(self):
+        with self.lock:
+            if self.proc is not None and self.proc.poll() is None:
+                return
+            self.proc = None
+            if not self.queue:
+                return
+            if any(self.run_state(n)[0] for n in self.names()):
+                return   # 서버를 다시 켜기 전에 시작된 실행이 아직 돌고 있다
+            name = self.queue.pop(0)
+            lesson = self.lessons / name
+            web = lesson / "work" / "web"
+            web.mkdir(parents=True, exist_ok=True)
+            (web / "queued").unlink(missing_ok=True)
+            (web / "stop").unlink(missing_ok=True)   # 지난 실행에서 남은 표시
+            cmd = [sys.executable, str(HERE / "runner.py"), "--lesson", str(lesson),
+                   "--scripts", str(self.scripts), "--video", self.video]
+            if os.name == "nt":   # 웹 서버 창을 닫거나 Ctrl+C로 꺼도 실행은 계속되게, 창 없는 따로 된 프로세스로 띄운다
+                detached = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+            else:
+                detached = {"start_new_session": True}
+            with open(web / "runner.log", "w", encoding="utf-8") as log:   # 감독 프로세스 자체가 못 뜬 경우를 보려고
+                self.proc = subprocess.Popen(cmd, cwd=str(lesson), stdin=subprocess.DEVNULL,
+                                             stdout=log, stderr=subprocess.STDOUT, **detached)
+            self.proc_name = name
+
+    # ---------- 상태 읽기 ----------
+
+    def plan(self, name, lesson, compute=True):
+        """단계마다 끝났는지, 이번에 돌 것인지를 run_all.py --list와 같은 방법으로 판단한다.
+        (단계 행 목록, 시작하기 전에 고쳐야 할 것, 실행할 단계 이름)을 돌려준다.
+        실행 중에는 새로 판단하지 않는다(compute=False). 그때는 run_all.py가 적는 status.json이 기준이고,
+        단계가 쓰고 있는 결과 파일을 여기서 열어 보지 않는 편이 안전하다."""
+        hit = self.plans.get(name)
+        if hit and (not compute or time.time() - hit[0] < PLAN_TTL):
+            return hit[1]
+        ra = self.run_all
+
+        def row(st, state, reason):
+            return {"name": st["name"], "title": st["title"], "api": bool(st.get("api")), "state": state, "reason": reason}
+
+        with self.plan_lock:
+            steps = ra.steps_for(self.video, (lesson / TERMS).is_file())
+            if not compute:   # 서버를 다시 켠 뒤 처음 보는, 실행 중인 차시: 단계 목록만 안다
+                return [row(st, "pending", "") for st in steps], [], [st["name"] for st in steps]
+            args = argparse.Namespace(from_=None, to=None, only=None, force=False, redo_api=False)
+            todo = ra.plan(lesson, steps, args)
+            problems = ra.preflight(lesson, steps, todo, self.video) if todo else []
+            sys.path[:] = list(dict.fromkeys(sys.path))   # run_all.pairs_pending이 부를 때마다 같은 경로를 sys.path에 더한다
+        rows = []
+        for st in steps:
+            if st.get("off"):
+                rows.append(row(st, "off", st["reason"]))
+            elif any(st is t for t in todo):   # 결과가 없어서 도는 단계는 이유를 따로 적지 않는다
+                rows.append(row(st, "pending", "" if st["kind"] == "missing" else st["reason"]))
+            elif st["done"]:
+                rows.append(row(st, "done", ""))
+            else:
+                rows.append(row(st, "skipped", st["reason"] or st["why"]))
+        result = (rows, problems, [st["name"] for st in todo])
+        self.plans[name] = (time.time(), result)
+        return result
+
+    def step_log(self, lesson, n, step):
+        return lesson / "work" / "run_all" / f"{n:02d}_{step}.log"
+
+    def view(self, name, detail=True):
+        """차시 하나의 지금 상태. 화면이 이것만 보고 그린다."""
+        lesson = self.dir(name)
+        active, job, last_job = self.run_state(name)
+        with self.lock:
+            position = self.queue.index(name) + 1 if name in self.queue else None
+        status = read_json(lesson / "work" / "run_all" / "status.json")
+        # 실행 중일 때, status.json이 이번 실행이 쓴 것인지 (시작 직후에는 지난 실행의 것이 남아 있다)
+        fresh = bool(job and status and status.get("started", "") >= job.get("started", "~"))
+        last = {s["name"]: s for s in (status or {}).get("steps", [])}
+        missing = [] if active else self.missing_inputs(lesson)
+        rows, problems, todo = self.plan(name, lesson, compute=not active)
+
+        steps = []
+        for n, row in enumerate(rows, 1):
+            s = last.get(row["name"]) or {}
+            step = dict(row, n=n, seconds=None, elapsed=None)
+            if active and fresh and s:      # 실행 중: run_all.py가 적는 그대로
+                told = s["state"] in ("failed", "stopped", "off", "skipped")   # 그 밖의 상태에서는 "결과 없음" 같은 실행 이유라 보이지 않는다
+                step.update(state=s["state"], reason=(s.get("reason") or "") if told else "", seconds=s.get("seconds"))
+                if s["state"] == "running":
+                    step["elapsed"] = seconds_between(s.get("started"))
+            elif not active:                # 실행 중이 아님: 지금 폴더에 있는 것으로 판단하고, 지난 실행의 기록을 덧붙인다
+                if row["state"] == "pending" and s.get("state") in ("failed", "stopped", "running"):
+                    failed = s["state"] == "failed"
+                    step.update(state="failed" if failed else "stopped",
+                                reason=(s.get("reason") or "실패") if failed else "중간에 멈춤. 다시 실행하면 이 단계부터 한다")
+                if step["state"] in ("done", "failed"):
+                    step["seconds"] = s.get("seconds")
+            step["log"] = self.step_log(lesson, n, row["name"]).is_file()
+            steps.append(step)
+
+        by_state = lambda state: next((s for s in steps if s["state"] == state), None)   # noqa: E731
+        current, failed, halted = by_state("running"), by_state("failed"), by_state("stopped")
+        counted = [s for s in steps if s["state"] not in ("off", "skipped")]
+        done = sum(1 for s in counted if s["state"] == "done")
+        crashed = bool(last_job and last_job.get("state") == "failed" and last_job.get("returncode") not in (0, 2))
+
+        if active:
+            state = "running"
+            message = "" if current else ("시작하는 중입니다 (실행 전 점검)." if not fresh else "다음 단계로 넘어가는 중입니다.")
+        elif position:
+            state = "queued"
+            message = "앞의 작업이 끝나면 시작합니다." + (f" 대기 줄의 {position}번째입니다." if position > 1 else "")
+        elif missing:
+            state, message = "need_input", "입력 파일을 올려야 합니다: " + ", ".join(missing)
+        elif not todo:
+            state, message = "done", "모든 단계가 끝났습니다."
+        elif problems:
+            state, message = "blocked", "시작하기 전에 고쳐야 할 것이 있습니다."
+        elif failed:
+            state, message = "failed", f"{failed['name']} 단계에서 멈췄습니다: {failed['reason']}"
+        elif crashed:
+            state, message = "failed", f"실행이 종료 코드 {last_job.get('returncode')}로 끝났습니다. 전체 실행 로그를 확인하세요."
+        elif halted or (last_job and last_job.get("state") in ("stopped", "running")):
+            state, message = "stopped", "멈춘 단계부터 이어서 실행할 수 있습니다."
+        else:
+            state, message = "ready", "남은 단계부터 실행할 수 있습니다." if done else "실행할 준비가 됐습니다."
+
+        out = {"name": name, "state": state, "message": message, "done": done, "total": len(counted),
+               "bar": [s["state"] for s in steps],
+               "current": current and {k: current[k] for k in ("n", "name", "title", "elapsed")}}
+        if not detail:
+            return out
+
+        the_job = job or last_job
+        run = None
+        if the_job and the_job.get("started"):
+            run = {"started": the_job["started"], "finished": None if active else the_job.get("finished"),
+                   "seconds": seconds_between(the_job["started"], None if active else the_job.get("finished"))}
+
+        inputs = []
+        for spec in self.inputs:
+            p = lesson / spec["file"]
+            present = has_file(p)
+            inputs.append(dict(spec, present=present, size=p.stat().st_size if present else None))
+
+        # 결과 파일은 그것을 만드는 단계가 끝난 뒤에만 내준다 (쓰다 만 영상을 내주지 않게)
+        step_state = {s["name"]: s["state"] for s in steps}
+        maker = {m: st["name"] for st in self.run_all.steps_for(self.video, False) for m in st["makes"]}
+        outputs = []
+        for rel in self.run_all.FINAL:
+            p = lesson / rel
+            ready = has_file(p) and step_state.get(maker.get(rel)) == "done"
+            label, note = OUTPUT_LABELS.get(rel, (rel, ""))
+            outputs.append({"file": rel, "label": label, "note": note, "kind": "video" if rel.endswith(".mp4") else "file",
+                            "ready": ready, "size": p.stat().st_size if ready else None})
+
+        log = None
+        shown = current if active else (failed if state == "failed" else None)
+        if shown and shown["log"]:
+            log = {"which": shown["name"], "title": f"{shown['name']} 단계의 출력",
+                   "text": tail(self.step_log(lesson, shown["n"], shown["name"]), 14 if active else 40)}
+        elif (active or state == "failed") and (lesson / "work" / "web" / "run.log").is_file():
+            log = {"which": "run", "title": "전체 실행 로그", "text": tail(lesson / "work" / "web" / "run.log", 14 if active else 40)}
+
+        out.update(steps=steps, problems=[] if active else problems, missing=missing, inputs=inputs, outputs=outputs,
+                   run=run, log=log, editable=not active and not position,
+                   has_run_log=(lesson / "work" / "web" / "run.log").is_file())
+        return out
+
+    def summaries(self):
+        out = []
+        for name in self.names():
+            try:
+                out.append(self.view(name, detail=False))
+            except Exception as e:   # noqa: BLE001  (폴더 하나가 이상해도 목록은 보여 준다)
+                out.append({"name": name, "state": "error", "message": f"상태를 읽지 못했습니다: {e}",
+                            "done": 0, "total": 0, "bar": [], "current": None})
+        return out
+
+    def log_path(self, name, which):
+        """which: 단계 이름, 또는 run (전체 실행 로그)."""
+        lesson = self.dir(name)
+        if which == "run":
+            path = lesson / "work" / "web" / "run.log"
+        else:
+            order = [st["name"] for st in self.run_all.steps_for(self.video, False)]
+            if which not in order:
+                raise Refused(f"없는 단계입니다: {which}", 404)
+            path = self.step_log(lesson, order.index(which) + 1, which)
+        if not path.is_file():
+            raise Refused("아직 로그가 없습니다.", 404)
+        return path
+
+    def output_path(self, name, rel):
+        out = next((o for o in self.view(name)["outputs"] if o["file"] == rel), None)
+        if out is None:
+            raise Refused(f"내려받을 수 없는 파일입니다: {rel}", 404)
+        if not out["ready"]:
+            raise Refused("아직 만들어지지 않았습니다.", 404)
+        return self.dir(name) / rel

@@ -2,6 +2,9 @@
 
 한국어 강의 영상의 슬라이드 화면을 영문으로 바꾸는 실험 코드.
 
+- **전체 실행**: 한국어 강의자료와 강의 영상을 넣으면, 아래 단계를 순서대로 돌려 영문 강의자료와 합본 영상까지 만든다.
+- **웹**: 강의 영상과 강의자료를 브라우저에서 올리면 전체 실행을 돌리고, 진행 상태와 결과를 보여 준다.
+- **강의자료 번역**: 강의자료(PPTX)를 영어로 번역하고 레이아웃을 보정한다. 번역한 문장을 영상 화면에도 그대로 쓴다.
 - **1번**: 미리 번역해 둔 영문 강의자료를 영상의 슬라이드 자리에 입힌다.
 - **2번**: 강의자료 없이, 영상 화면만 보고 실시간처럼 번역해 영어 화면으로 바꾼다.
 - **3번**: 미리 준비한 번역을 원본 줄 자리에 써넣은 화면을 만들어 두고, 강의 중에는 바로 교체한다.
@@ -15,6 +18,12 @@
 ```
 lecture-L10n/
 ├─ scripts/                   실행 코드
+│  ├─ run_all.py              [전체 실행] 강의자료와 영상에서 합본 영상까지 모든 단계를 순서대로 실행
+│  ├─ translate_slides.py     [강의자료] PPTX를 영어로 번역하고 레이아웃 보정
+│  ├─ export_slides.py        [강의자료] PPTX를 슬라이드마다 그림으로 내보내기 (ko 폴더)
+│  ├─ pptx/
+│  │  ├─ translate_pptx.py    번역 코드 (Colab 노트북에서 옮김)
+│  │  └─ fix_layout.py        레이아웃 보정 코드 (Colab 노트북에서 옮김)
 │  ├─ build_timeline.py       [1번] 몇 초에 몇 페이지가 떠 있는지 표 만들기
 │  ├─ compose_en.py           [1번] 영문 슬라이드로 교체 + 필기 얹기 + 음성 결합
 │  ├─ extract_pages.py        페이지마다 필기가 가장 적은 화면 뽑기
@@ -32,15 +41,24 @@ lecture-L10n/
 │  └─ screen/
 │     ├─ detect_lines.py      화면에서 글자 줄 위치 찾기 (Tesseract)
 │     ├─ render_en.py         한국어 줄을 지우고 같은 자리에 영어 써넣기
+│     ├─ make_spec.py         [강의자료] 영문 강의자료의 문장을 화면 줄 자리에 맞춰 screen_spec.json 만들기
 │     ├─ make_pairs.py        [필기] 어느 한국어 구가 어느 영어 구인지 Claude에 물어 짝 목록 만들기
 │     └─ align_phrases.py     [필기] 짝마다 양쪽 화면에서의 위치 기록 (대응표)
+├─ web/                       웹 틀 (올리기 → 전체 실행 → 진행 상태 → 결과)
+│  ├─ app.py                  [웹] 서버. 차시 만들기, 올리기, 실행·멈추기, 상태, 결과 내려받기
+│  ├─ jobs.py                 차시 폴더에서 상태 읽기, 한 번에 하나씩 돌리는 대기 줄
+│  ├─ runner.py               run_all.py를 따로 도는 프로세스로 띄우고 지켜보기
+│  ├─ static/                 화면 (index.html, app.js, style.css)
+│  └─ demo/                   시험 모드: 실제 단계 대신 가짜 단계로 화면만 돌려 보기
 ├─ lessons/                   차시별 자료 (한 차시 = 한 폴더)
 │  └─ w01-1/                  디지털통신 1주 1차시
 │     ├─ lecture01.mp4        강의 영상
+│     ├─ slides_ko.pptx       한국어 강의자료 (전체 실행의 입력)
+│     ├─ slides_en.pptx       영문 강의자료 (translate_slides.py 결과. 사람이 고쳐도 된다)
 │     ├─ ko/  en/             한국어·영문 슬라이드 이미지 (1번 입력)
 │     ├─ timeline.csv         build_timeline.py 결과
 │     ├─ pages/  pages_ko/    영상에서 뽑은 화면 (pages_ko는 남은 필기를 지운 것)
-│     ├─ screen_spec.json     사람이 다듬은 번역 (3번의 재료)
+│     ├─ screen_spec.json     화면에 써넣을 번역 (3번의 재료). 사람이 다듬은 것 또는 make_spec.py 결과
 │     ├─ align_spec.json      한국어 구와 영어 구의 짝 목록 (대응표의 재료. make_pairs.py 결과 또는 직접 작성)
 │     ├─ terms_ko.txt         전사할 때 주는 용어 힌트 (한 줄에 용어 하나)
 │     ├─ prepared_en/         원본 줄 자리에 영어를 써넣은 화면 (3번)
@@ -67,7 +85,8 @@ pip install -r requirements.txt
 추가로 필요한 것:
 
 - ffmpeg
-- Tesseract OCR: `tesseract --list-langs`에 `kor`가 보여야 한다. (2번에서 사용)
+- Tesseract OCR: `tesseract --list-langs`에 `kor`가 보여야 한다. (2번, 3번 화면 만들기에서 사용)
+- 강의자료를 그림으로 내보낼 때: PowerPoint(윈도우) 또는 LibreOffice
 - Claude API 키: 프로젝트 폴더의 `.env` 파일에 적는다 (바로 아래 설명)
 
 ### API 키
@@ -88,6 +107,198 @@ LECTURE_L10N_API_KEY=sk-ant-...
 ```
 cd lessons\w01-1
 ```
+
+## 전체 실행
+
+차시 폴더에 강의 영상(`lecture01.mp4`)과 한국어 강의자료(`slides_ko.pptx`)를 넣고 실행하면, 아래에 설명한 단계를 순서대로 돌린다.
+
+```
+python ..\..\scripts\run_all.py --list
+python ..\..\scripts\run_all.py --dry-run
+python ..\..\scripts\run_all.py
+python ..\..\scripts\run_all.py --from render
+python ..\..\scripts\run_all.py --only ink move
+```
+
+| 옵션 | 뜻 |
+| --- | --- |
+| --list | 단계와 지금 상태만 본다. 아무것도 실행하지 않는다 |
+| --dry-run | 실행할 명령과, 시작 전에 고쳐야 할 것(빠진 입력, 프로그램, 모듈, API 키)만 출력 |
+| --from 단계 | 그 단계부터 끝까지 다시 실행 (앞 단계의 입력을 고쳤을 때) |
+| --to 단계 | 그 단계까지만 실행 |
+| --only 단계 ... | 고른 단계만 다시 실행. 뒤 단계는 건드리지 않는다 |
+| --force | 모든 단계를 다시 실행 |
+| --redo-api | API를 쓰는 단계에서 이미 받은 결과도 다시 받는다. 사람이 고친 `screen_spec.json`, `align_spec.json`도 다시 만들어진다 |
+| --lesson, --video | 차시 폴더 (기본: 지금 폴더), 강의 영상 파일 이름 (기본 lecture01.mp4) |
+
+단계 순서 (괄호 안은 스크립트, [API]는 Claude API를 쓰는 단계):
+
+| 단계 | 하는 일 | 결과 |
+| --- | --- | --- |
+| pptx | 강의자료 번역 + 레이아웃 보정 (translate_slides.py) [API] | slides_en.pptx |
+| slides | 강의자료를 슬라이드마다 그림으로 (export_slides.py) | ko/ |
+| timeline | 몇 초에 몇 페이지인지 (build_timeline.py) | timeline.csv |
+| pages | 페이지마다 필기가 가장 적은 화면 (extract_pages.py) | pages/ |
+| lines | 글자 줄 위치 (screen/detect_lines.py) | work/lines/ |
+| spec | 영문 강의자료의 문장을 화면 줄 자리에 맞춤 (screen/make_spec.py) [API] | screen_spec.json |
+| render | 영문 화면 (screen/render_en.py) | prepared_en/, pages_ko/ |
+| screen | 영상의 화면을 영문 화면으로 교체 (realtime_sim.py --translator prepared) | runs/rt_prepared/out.mp4 |
+| transcribe | 전사 (transcribe.py) | subs/ko.json, ko.srt |
+| translate | 자막 번역 (translate_subs.py) [API] | subs/en.json, en.srt |
+| subs | 자막 입히기 (burn_subs.py) | out/out_en_subs.mp4 |
+| say | 읽을 문장 (speech_text.py) [API] | dub/say.json |
+| dub, dub_bg | 영어 음성 (dub.py, dub.py --bg 0.15) | out/out_en_dub.mp4, out_en_dub_bg.mp4 |
+| ink | 필기 이벤트 표 (ink_events.py) | ink/ |
+| pairs | 짝 목록 (screen/make_pairs.py) [API] | align_spec.json |
+| align | 대응표 (screen/align_phrases.py) | align/ |
+| move | 필기 옮겨 그리기 (move_ink.py --delay 4) | out/out_en_ink.mp4 |
+| merge | 합본 (merge_all.py) | out/out_en_ink_subs.mp4, out_en_ink_dub.mp4, out_en_ink_dub_bg.mp4 |
+
+실행 규칙:
+
+- 결과가 이미 있는 단계는 건너뛴다. 어떤 단계의 결과가 바뀌면 그 결과를 쓰는 뒤 단계도 다시 실행한다. 다시 실행했는데 결과가 전과 같으면 뒤 단계는 건드리지 않는다.
+- API를 쓰는 단계는 이미 받은 결과를 그대로 쓰고 빠진 것만 새로 요청한다. 처음부터 다시 받으려면 `--redo-api`.
+- `slides_ko.pptx`가 없으면 pptx, slides, spec 단계는 하지 않고, 손으로 준비한 `ko\`와 `screen_spec.json`을 쓴다.
+- 영문 강의자료(`slides_en.pptx`)와 `ko\`의 그림은 이미 있으면 `--from`, `--force`로도 다시 만들지 않는다. 다시 만들려면 `--only pptx` (그림은 폴더를 비운 뒤 `--only slides`).
+- 한 단계가 실패하거나 중간에 꺼지면 거기서 멈추고, 같은 명령을 다시 실행하면 그 단계부터 이어서 한다. 쓰다 만 결과 파일은 완료로 보지 않는다.
+- 진행 상태는 `work\run_all\status.json`에 단계마다 남는다 (상태, 걸린 시간, 명령). 단계별 출력은 `work\run_all\NN_이름.log`.
+
+47분 영상 한 편을 CPU 2코어에서 돌리면, 전사와 API 단계를 빼고 1시간이 걸렸다 (화면 교체 12분, 자막 입히기 4분, 음성 합성 24분, 필기 표 4분, 필기 옮겨 그리기 12분, 합본 3분). 전사는 22분쯤 더 걸린다.
+
+## 웹으로 실행
+
+브라우저에서 강의 영상과 한국어 강의자료를 올리면 위의 전체 실행을 돌리고, 진행 상태와 결과를 보여 주는 틀이다.
+차시 폴더가 아니라 프로젝트 폴더(`lecture-L10n`)에서 켠다.
+
+```
+python web\app.py
+python web\app.py --port 8080
+python web\app.py --demo
+```
+
+켠 뒤 브라우저에서 `http://127.0.0.1:8000`을 연다. 끄려면 Ctrl+C.
+
+| 옵션 | 뜻 |
+| --- | --- |
+| --port | 포트 (기본 8000) |
+| --host | 듣는 주소 (기본 127.0.0.1: 이 컴퓨터에서만 열린다) |
+| --lessons 폴더 | 차시 폴더들을 두는 곳 (기본 `lessons`) |
+| --demo | 시험 모드. 실제 단계 대신 몇 초짜리 가짜 단계를 돌린다 (아래 설명) |
+
+화면은 세 가지다.
+
+| 화면 | 하는 일 |
+| --- | --- |
+| 차시 목록 | `lessons` 아래의 차시 폴더와 상태. 명령줄에서 돌린 차시(`w01-1`)도 같이 보인다 |
+| 새 차시 | 차시 이름, 강의 영상(MP4), 한국어 강의자료(PPTX), 용어 힌트를 넣고 올린다. `lessons\<이름>` 폴더에 `lecture01.mp4`, `slides_ko.pptx`, `terms_ko.txt`로 저장하고 바로 실행한다 |
+| 차시 하나 | 단계별 상태와 걸린 시간, 지금 단계의 출력, 실행과 멈추기, 결과 (영문 강의자료 내려받기, 합본 영상 세 가지를 보고 내려받기) |
+
+동작:
+
+- 실행은 `python scripts\run_all.py --lesson <차시 폴더>`를 따로 도는 프로세스로 띄우는 것이다. 단계 순서, 건너뛰기, 이어서 실행은 위의 실행 규칙 그대로다.
+- 한 번에 한 차시만 돈다. 그동안 실행을 누른 다른 차시는 줄을 서고, 앞의 것이 끝나면 시작한다.
+- 시작 전 점검(빠진 프로그램, 파이썬 모듈, API 키)에 걸리면 실행하지 않고, 고칠 것을 화면에 보여 준다.
+- 멈추기를 누르면 돌던 단계의 프로세스까지 함께 끈다. 다시 실행하면 그 단계부터 이어서 한다. 실패한 차시도 같다.
+- 웹 서버를 꺼도 돌던 실행은 계속된다. 서버를 다시 켜면 이어서 보이고, 줄을 서 있던 차시도 다시 줄에 선다.
+- 결과 파일은 그것을 만드는 단계가 끝난 뒤에만 내준다 (영문 강의자료는 첫 단계가 끝나면, 영상은 마지막 단계가 끝나면).
+- 올린 입력은 웹에서 바꾸거나 지울 수 없다. 바꾸려면 새 차시를 만든다. 차시를 지우려면 폴더를 지운다.
+
+진행 상태는 모두 차시 폴더의 파일에서 읽는다.
+
+| 파일 | 내용 |
+| --- | --- |
+| work\run_all\status.json, NN_이름.log | run_all.py가 적는 단계별 상태와 출력 |
+| work\web\job.json | 웹이 띄운 실행의 상태, 시작·끝 시각, 종료 코드 |
+| work\web\run.log | 그 실행에서 run_all.py가 화면에 찍은 내용 전체 |
+
+시험 모드(`--demo`)는 화면과 서버만 돌려 보는 용도다. 단계 순서와 상태 파일은 run_all.py가 하는 그대로이고, 단계마다 `scripts`의 스크립트 대신 `web\demo\fake_step.py`가 몇 초 동안 진행 줄을 찍고 결과 파일의 자리만 채운다 (영상과 영문 강의자료는 올린 파일의 사본).
+API 키, 요금, 모델 내려받기가 필요 없고 1분쯤에 끝난다. 차시는 `web\demo\lessons`에 따로 생긴다.
+켜기 전에 환경변수 `L10N_DEMO_SEC`(단계 하나의 시간, 기본 2초)와 `L10N_DEMO_FAIL`(실패시킬 단계 이름)을 줄 수 있다.
+
+아직 없는 것:
+
+- 로그인. 기본으로 이 컴퓨터에서만 열린다. `--host 0.0.0.0`으로 열면 그 주소에 닿는 누구나 파일을 올리고 실행(API 요금)을 시킬 수 있다.
+- 번역, 화면 번역 사양(`screen_spec.json`), 짝 목록을 검토하고 고치는 화면. 지금은 파일을 직접 고친 뒤 명령줄에서 `run_all.py --from 단계`를 실행한다.
+- 슬라이드 영역(`RECT`) 지정. 화면 구성이 1주 1차시와 다른 영상은 올려도 맞지 않는다.
+- `--from`, `--only`, `--redo-api` 같은 다시 실행 옵션.
+- 같은 차시를 웹과 명령줄에서 동시에 돌리는 것을 막는 장치. 한쪽에서만 돌린다.
+
+## 강의자료: 영어 번역
+
+강의자료(PPTX)를 영어로 번역하고, 영어가 길어져 생긴 넘침과 겹침을 보정한다. 1~2차 미팅에서 쓴 Colab 노트북(`pptx_translate_and_fix.ipynb`)의 코드를 그대로 옮긴 것이다.
+
+```
+python ..\..\scripts\translate_slides.py
+python ..\..\scripts\translate_slides.py --show-input
+python ..\..\scripts\translate_slides.py --pairs
+```
+
+| 옵션 | 뜻 |
+| --- | --- |
+| --src, --out | 한국어 강의자료 (기본 slides_ko.pptx), 영문 강의자료 (기본 slides_en.pptx) |
+| --model, --effort | 모델 (기본 claude-opus-5-5), 생각하는 양 (기본 medium) |
+| --glossary 파일 | 용어집 JSON. 주면 그 용어를 번역에 강제한다 |
+| --no-fix | 레이아웃 보정을 하지 않는다 |
+| --show-input | API를 부르지 않고, 번역기에 보낼 문단만 출력 (수식·변수는 `{{M1}}`로 표시된다) |
+| --pairs | 번역하지 않고, 원본과 번역본의 문단을 짝지어 출력 (확인용) |
+
+결과: `slides_en.pptx`(번역 + 레이아웃 보정), `work\pptx\`에 보정 전 번역본, 문단별 원문과 번역(`translate.csv`), 보정 기록(`fix.csv`), 측정값(`result.json`).
+이미 있던 `slides_en.pptx`는 `work\pptx\`에 `slides_en_before_날짜.pptx`로 남겨 둔다.
+
+- 수식, 그림, 코드는 바꾸지 않는다. 레이아웃은 추정으로 고치므로 PowerPoint로 확인한다.
+- 영문 강의자료를 PowerPoint에서 직접 고쳐도 된다. 문단을 합치거나 나누지만 않으면 화면 번역이 고친 문장을 가져다 쓴다.
+- 노트북은 Claude, OpenAI, Gemini를 함께 돌릴 수 있었지만, 이 스크립트는 `.env`의 Claude 키만 쓴다.
+
+## 강의자료: 슬라이드 그림 내보내기
+
+`build_timeline.py`가 영상 화면이 몇 페이지인지 알아볼 때 쓰는 `ko\` 폴더를 만든다.
+
+```
+python ..\..\scripts\export_slides.py
+python ..\..\scripts\export_slides.py --src slides_en.pptx --out en
+python ..\..\scripts\export_slides.py --with libreoffice
+```
+
+윈도우에서는 PowerPoint를 먼저 쓰고, 안 되면 LibreOffice(`soffice`)로 PDF를 만든 뒤 그림으로 바꾼다 (`pip install pymupdf` 또는 pdftoppm 필요).
+폴더에 그림이 이미 있으면 섞이지 않게 멈춘다.
+
+- LibreOffice로 내보낸 그림은 글꼴과 수식이 조금 다르게 그려진다. 1주 1차시에서는 23구간 모두 같은 페이지로 판별됐지만, 비슷한 페이지끼리의 점수 차이는 줄었다 (3·4페이지: 0.09 → 0.02).
+- PowerPoint로 내보내는 부분은 리눅스에서 만들어 실행해 보지 못했다. 안 되면 PowerPoint에서 직접 내보낸다 (파일 > 내보내기 > 파일 형식 변경 > PNG, 모든 슬라이드).
+
+## 강의자료: 화면 번역 사양 만들기
+
+영문 강의자료의 문장을 영상 화면의 줄 자리에 맞춰 `screen_spec.json`을 만든다.
+2번의 화면 번역(Claude에 화면과 줄 위치를 보내는 방식)에 "영문 강의자료의 문장을 그대로 쓴다"는 조건을 더한 것이다. 페이지 번호와 슬라이드 번호가 같다고 본다.
+
+```
+python ..\..\scripts\screen\make_spec.py
+python ..\..\scripts\screen\make_spec.py page_07 page_08
+python ..\..\scripts\screen\make_spec.py --redo
+python ..\..\scripts\screen\make_spec.py --show-prompt
+```
+
+| 옵션 | 뜻 |
+| --- | --- |
+| (페이지 이름) | 그 페이지만 다시 만든다. 빼면 `screen_spec.json`에 아직 없는 페이지 전부 |
+| --redo | 이미 있는 페이지도 다시 만든다 (영문 강의자료를 고친 뒤) |
+| --ko, --en | 한국어·영문 강의자료 (기본 slides_ko.pptx, slides_en.pptx) |
+| --model, --effort | 모델 (기본 claude-opus-5-5), 생각하는 양 |
+| --show-prompt | API를 부르지 않고 보낼 그림과 요청문만 `work\spec`에 저장 |
+| --from-response 폴더 | API를 부르지 않고, 저장된 응답(page_XX.json)으로 다시 만든다 |
+
+결과: `screen_spec.json`. 이미 있던 파일은 `work\spec\screen_spec_before_날짜.json`으로 남겨 둔다.
+`work\spec\`에는 페이지별 응답(`page_XX.json`), 써넣어 본 화면(`page_XX_en.png`), 확인할 것 목록(`report.txt`)이 생긴다.
+
+| report.txt 표시 | 뜻 |
+| --- | --- |
+| [다름] | 화면의 글이 강의자료와 다른 문단. 화면에 보이는 대로 번역한다 (1주 1차시는 표지의 차시와 2페이지 교재 표기가 다르다) |
+| [화면만] | 강의자료에 없는 화면 문단. 모델이 직접 번역한다 |
+| [자료만] | 화면에서 찾지 못한 강의자료 문단 |
+| [넘침] | 영어가 길어 원래 줄 수에 들어가지 않은 문단 |
+| [빠짐] | 응답이 화면과 맞지 않아 넣지 못한 문단. 그 줄은 한국어로 남는다 |
+
+- 들여쓰기가 같은 문단은 영어를 같은 크기로 쓴다. 강의자료 문장이 길면 그 수준의 글자가 함께 작아진다. 작아진 곳은 `screen_spec.json`의 문장을 줄여 고친다.
+- 실제 API 응답으로는 아직 돌려 보지 못했다. 요청문 만들기와, 손으로 쓴 응답 두 페이지(2, 7페이지)로 해석·써넣기까지만 확인했다.
 
 ## 1번: 영문 강의자료 입히기
 
@@ -462,7 +673,8 @@ python ..\..\scripts\merge_all.py --video out\out_en_ink_live.mp4
 
 ## 새 차시 추가
 
-`lessons/` 아래에 폴더를 만들고 `lecture01.mp4`를 넣는다. 1번을 하려면 `ko/`, `en/`도 넣는다.
+`lessons/` 아래에 폴더를 만들고 `lecture01.mp4`와 `slides_ko.pptx`를 넣은 뒤 `run_all.py`를 실행한다. 웹의 "새 차시"로 올려도 같은 폴더가 생긴다.
+강의자료 없이 하려면 `ko/`(슬라이드 그림)와 `screen_spec.json`을 직접 준비한다. 1번을 하려면 `en/`도 넣는다.
 폴더와 파일 경로에는 한글을 쓰지 않는다. (ffmpeg와 OpenCV가 한글 경로에서 오류를 낸다. 슬라이드 이미지 파일 이름은 한글이어도 된다.)
 
 화면 구성이 다른 영상이면 각 스크립트 위쪽의 `RECT`(슬라이드 영역 좌표)를 다시 재야 한다.

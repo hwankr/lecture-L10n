@@ -5,3 +5,5 @@ anthropic
 faster-whisper
 kokoro-onnx
 soundfile
+lxml
+flask

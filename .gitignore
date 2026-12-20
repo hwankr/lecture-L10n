@@ -19,6 +19,9 @@ lessons/*/ink/
 lessons/*/align/
 meeting_*/*/result/
 
+# 웹 시험 모드(web\app.py --demo)에서 만든 차시
+web/demo/lessons/
+
 # API 키가 든 파일. 절대 올리지 않는다
 .env
 
