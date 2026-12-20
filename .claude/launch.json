@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web-demo",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["web/app.py", "--demo", "--port", "8000"],
+      "port": 8000
+    },
+    {
+      "name": "web",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["web/app.py", "--port", "8001"],
+      "port": 8001
+    }
+  ]
+}

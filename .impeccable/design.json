@@ -1,0 +1,165 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-20T00:00:00Z",
+  "title": "Design System: 강의 현지화",
+  "extensions": {
+    "colorMeta": {
+      "bg": { "role": "neutral", "displayName": "Paper", "canonical": "#ffffff" },
+      "surface": { "role": "neutral", "displayName": "Mist", "canonical": "#f9fafb" },
+      "fill": { "role": "neutral", "displayName": "Fill", "canonical": "#f2f4f6" },
+      "fill-hover": { "role": "neutral", "displayName": "Fill Hover", "canonical": "#e8ebee" },
+      "line": { "role": "neutral", "displayName": "Hairline", "canonical": "#eef0f3" },
+      "line-strong": { "role": "neutral", "displayName": "Table Rule", "canonical": "#e3e7eb" },
+      "idle": { "role": "neutral", "displayName": "Idle Track", "canonical": "#e5e8eb" },
+      "text": { "role": "neutral", "displayName": "Navy Ink", "canonical": "#191f28", "tonalRamp": ["#191f28", "#333d4b", "#4e5968", "#5f6b78", "#8b95a1", "#b0b8c1", "#e5e8eb", "#f2f4f6"] },
+      "text-2": { "role": "neutral", "displayName": "Slate", "canonical": "#4e5968" },
+      "muted": { "role": "neutral", "displayName": "Muted", "canonical": "#5f6b78" },
+      "faint": { "role": "neutral", "displayName": "Faint (non-text only)", "canonical": "#b0b8c1" },
+      "accent": { "role": "primary", "displayName": "Transfer Blue", "canonical": "#2563eb", "tonalRamp": ["#102a6b", "#1a47c4", "#1d4fd8", "#2563eb", "#5b8af0", "#9dbcf8", "#d6e4ff", "#edf3ff"] },
+      "accent-hover": { "role": "primary", "displayName": "Transfer Blue Pressed", "canonical": "#1d4fd8" },
+      "accent-soft": { "role": "primary", "displayName": "Blue Wash", "canonical": "#edf3ff" },
+      "accent-ink": { "role": "primary", "displayName": "Blue Ink", "canonical": "#1a47c4" },
+      "ok": { "role": "status", "displayName": "Done Green", "canonical": "#0b7a52", "tonalRamp": ["#053d29", "#0b7a52", "#13976a", "#3fb68a", "#7fd0b0", "#b5e5d1", "#d6f1e5", "#e8f6ef"] },
+      "ok-soft": { "role": "status", "displayName": "Done Wash", "canonical": "#e8f6ef" },
+      "warn": { "role": "status", "displayName": "Stopped Amber", "canonical": "#a8530a", "tonalRamp": ["#552a05", "#a8530a", "#c96a12", "#f59e0b", "#f8c063", "#fbd9a0", "#fde9c9", "#fff5e6"] },
+      "warn-soft": { "role": "status", "displayName": "Stopped Wash", "canonical": "#fff5e6" },
+      "err": { "role": "status", "displayName": "Failed Red", "canonical": "#d12a3c", "tonalRamp": ["#6a1520", "#a81f30", "#d12a3c", "#e45666", "#ef8f99", "#f7c2c8", "#ffe1e4", "#fff0f1"] },
+      "err-soft": { "role": "status", "displayName": "Failed Wash", "canonical": "#fff0f1" }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "화면 제목 하나 (640px 이하 23px)." },
+      "figure": { "displayName": "Figure", "purpose": "진행 요약의 끝난 단계 수. 화면에서 가장 큰 숫자." },
+      "headline": { "displayName": "Headline", "purpose": "구역 제목, 브랜드 글자." },
+      "title": { "displayName": "Title", "purpose": "목록의 차시 이름, 지금 단계." },
+      "body": { "displayName": "Body", "purpose": "본문. 버튼·라벨은 같은 크기에 600." },
+      "label": { "displayName": "Label", "purpose": "배지, 표 머리, 메타." },
+      "mono": { "displayName": "Mono", "purpose": "단계 이름과 로그." }
+    },
+    "shadows": [
+      { "name": "chip-lift", "value": "0 1px 3px rgba(25, 31, 40, 0.1)", "purpose": "세그먼트 탭의 선택된 흰 조각." },
+      { "name": "chip-lift-sm", "value": "0 1px 2px rgba(25, 31, 40, 0.08)", "purpose": "폼 안 파일 고르기 버튼의 흰 조각." },
+      { "name": "focus-inset", "value": "inset 0 0 0 2px #2563eb", "purpose": "포커스 받은 입력칸. 오류는 #d12a3c." }
+    ],
+    "motion": [
+      { "name": "ease", "value": "cubic-bezier(0.2, 0.8, 0.2, 1)", "purpose": "모든 hover·누름 전환, 150ms." },
+      { "name": "meter-fill", "value": "width 600ms cubic-bezier(0.2, 0.8, 0.2, 1)", "purpose": "진행 막대가 늘어날 때." },
+      { "name": "meter-sweep", "value": "sweep 1.6s linear infinite", "purpose": "실행 중 막대 위 흰 빛줄기." },
+      { "name": "badge-pulse", "value": "pulse 1.2s ease-in-out infinite", "purpose": "실행 중 배지의 점." },
+      { "name": "spin", "value": "spin 0.9s linear infinite", "purpose": "지금 단계의 링. reduced-motion에서 모두 끔." }
+    ],
+    "breakpoints": [
+      { "name": "mobile", "value": "640px" },
+      { "name": "rows", "value": "720px" },
+      { "name": "cols", "value": "820px" },
+      { "name": "container", "value": "960px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "화면당 하나인 주 동작 (실행, 만들기).",
+      "html": "<button class=\"ds-btn ds-btn-primary\">실행</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 44px; padding: 0 18px; border: 0; border-radius: 12px; font-family: 'Pretendard Variable', Pretendard, system-ui, sans-serif; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; cursor: pointer; transition: background-color 150ms cubic-bezier(0.2,0.8,0.2,1), transform 150ms cubic-bezier(0.2,0.8,0.2,1); } .ds-btn:active { transform: scale(0.98); } .ds-btn:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; } .ds-btn-primary { background: #2563eb; color: #fff; } .ds-btn-primary:hover { background: #1d4fd8; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "보조 동작. 회색 채움 위 Slate 글자.",
+      "html": "<button class=\"ds-btn2\">다시 점검</button>",
+      "css": ".ds-btn2 { display: inline-flex; align-items: center; height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #f2f4f6; color: #4e5968; font-family: 'Pretendard Variable', Pretendard, system-ui, sans-serif; font-size: 15px; font-weight: 600; cursor: pointer; transition: background-color 150ms cubic-bezier(0.2,0.8,0.2,1), transform 150ms; } .ds-btn2:hover { background: #e8ebee; color: #191f28; } .ds-btn2:active { transform: scale(0.98); } .ds-btn2:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "멈추기처럼 되돌릴 수 없는 동작.",
+      "html": "<button class=\"ds-btn-danger\">멈추기</button>",
+      "css": ".ds-btn-danger { display: inline-flex; align-items: center; height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: #fff0f1; color: #d12a3c; font-family: 'Pretendard Variable', Pretendard, system-ui, sans-serif; font-size: 15px; font-weight: 600; cursor: pointer; transition: background-color 150ms cubic-bezier(0.2,0.8,0.2,1), transform 150ms; } .ds-btn-danger:hover { background: #ffe1e4; } .ds-btn-danger:active { transform: scale(0.98); } .ds-btn-danger:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "회색 채움 입력칸, 포커스 때 흰 바탕과 안쪽 파랑 선.",
+      "html": "<input class=\"ds-input\" type=\"text\" placeholder=\"예: week03\">",
+      "css": ".ds-input { display: block; width: 100%; height: 50px; padding: 0 16px; border: 0; border-radius: 12px; background: #f2f4f6; color: #191f28; font-family: 'Pretendard Variable', Pretendard, system-ui, sans-serif; font-size: 16px; font-weight: 500; transition: background-color 150ms cubic-bezier(0.2,0.8,0.2,1), box-shadow 150ms; } .ds-input::placeholder { color: #66707c; font-weight: 400; } .ds-input:hover { background: #e8ebee; } .ds-input:focus, .ds-input:focus-visible { outline: none; background: #fff; box-shadow: inset 0 0 0 2px #2563eb; }"
+    },
+    {
+      "name": "Status Badge",
+      "kind": "chip",
+      "refersTo": "badge-running",
+      "description": "한국어 상태 낱말 + 점. 실행 중이면 점이 숨쉰다.",
+      "html": "<span class=\"ds-badge ds-badge-running\">실행 중</span> <span class=\"ds-badge ds-badge-done\">완료</span> <span class=\"ds-badge ds-badge-failed\">실패</span> <span class=\"ds-badge ds-badge-stopped\">멈춤</span>",
+      "css": ".ds-badge { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 8px; font-family: 'Pretendard Variable', Pretendard, system-ui, sans-serif; font-size: 13px; font-weight: 600; line-height: 1; background: #f2f4f6; color: #4e5968; } .ds-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.85; } .ds-badge-running { background: #edf3ff; color: #1a47c4; } .ds-badge-running::before { animation: ds-pulse 1.2s ease-in-out infinite; } .ds-badge-done { background: #e8f6ef; color: #0b7a52; } .ds-badge-failed { background: #fff0f1; color: #d12a3c; } .ds-badge-stopped { background: #fff5e6; color: #a8530a; } @keyframes ds-pulse { 50% { opacity: 0.35; } }"
+    },
+    {
+      "name": "Progress Panel",
+      "kind": "card",
+      "refersTo": "progress-panel",
+      "description": "Signature: 큰 숫자, 지금 단계, 굵은 막대, 메타.",
+      "html": "<div class=\"ds-progress\"><p class=\"ds-count\"><b>4</b>/ 9 단계 끝남</p><p class=\"ds-now\">영어 음성 만들기</p><div class=\"ds-meter\"><i style=\"width:44%\"></i></div><p class=\"ds-meta\">12분째 실행 중</p></div>",
+      "css": ".ds-progress { background: #f9fafb; border-radius: 16px; padding: 24px; font-family: 'Pretendard Variable', Pretendard, system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #191f28; } .ds-count { margin: 0; color: #4e5968; font-weight: 600; } .ds-count b { font-size: 28px; font-weight: 700; letter-spacing: -0.03em; color: #191f28; margin-right: 2px; } .ds-now { margin: 4px 0 0; font-weight: 600; font-size: 16px; } .ds-meter { height: 12px; margin-top: 16px; border-radius: 99px; background: #e5e8eb; overflow: hidden; } .ds-meter i { display: block; height: 100%; border-radius: inherit; background: #2563eb; transition: width 600ms cubic-bezier(0.2,0.8,0.2,1); } .ds-meta { margin: 12px 0 0; color: #5f6b78; font-size: 14px; }"
+    },
+    {
+      "name": "Segmented Tabs",
+      "kind": "nav",
+      "refersTo": "segmented-tabs",
+      "description": "회색 판 위의 흰 조각으로 영상 판을 고른다.",
+      "html": "<div class=\"ds-tabs\"><button class=\"ds-on\">영어 합본</button><button>영어 자막</button><button>원본</button></div>",
+      "css": ".ds-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 12px; background: #f2f4f6; } .ds-tabs button { height: 32px; padding: 0 12px; border: 0; border-radius: 9px; background: transparent; color: #5f6b78; font-family: 'Pretendard Variable', Pretendard, system-ui, sans-serif; font-size: 13.5px; font-weight: 600; cursor: pointer; transition: background-color 150ms cubic-bezier(0.2,0.8,0.2,1), color 150ms; } .ds-tabs button:hover { color: #191f28; } .ds-tabs button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; } .ds-tabs button.ds-on { background: #fff; color: #191f28; box-shadow: 0 1px 3px rgba(25,31,40,0.1); }"
+    },
+    {
+      "name": "Lesson Row",
+      "kind": "custom",
+      "refersTo": "meter",
+      "description": "차시 목록 한 줄: 이름, 상태, 막대, 설명, 꺾쇠.",
+      "html": "<a class=\"ds-row\" href=\"#\"><span class=\"ds-name\">week03</span><span class=\"ds-badge2\">완료</span><span class=\"ds-bar\"><i style=\"width:100%\"></i></span><span class=\"ds-note\">결과 2개 받을 수 있음</span></a>",
+      "css": ".ds-row { display: grid; grid-template-columns: minmax(90px,1fr) 100px minmax(120px,1.5fr) minmax(0,2.6fr) 12px; gap: 20px; align-items: center; padding: 20px 16px; border-top: 1px solid #eef0f3; border-bottom: 1px solid #eef0f3; color: #191f28; text-decoration: none; font-family: 'Pretendard Variable', Pretendard, system-ui, sans-serif; transition: background-color 150ms cubic-bezier(0.2,0.8,0.2,1); } .ds-row::after { content: ''; width: 7px; height: 7px; justify-self: end; border-top: 2px solid #b0b8c1; border-right: 2px solid #b0b8c1; transform: rotate(45deg); } .ds-row:hover { background: #f9fafb; } .ds-row:hover::after { border-color: #5f6b78; } .ds-row:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; } .ds-name { font-weight: 700; font-size: 16px; letter-spacing: -0.015em; } .ds-badge2 { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 8px; background: #e8f6ef; color: #0b7a52; font-size: 13px; font-weight: 600; width: fit-content; } .ds-bar { height: 6px; border-radius: 99px; background: #e5e8eb; overflow: hidden; } .ds-bar i { display: block; height: 100%; background: #2563eb; border-radius: inherit; } .ds-note { color: #5f6b78; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }"
+    },
+    {
+      "name": "Notice",
+      "kind": "card",
+      "refersTo": "notice",
+      "description": "채움 알림 상자: 기본, 나쁨(err-soft), 안내(accent-soft).",
+      "html": "<div class=\"ds-notice\"><h2>입력이 필요해요</h2><ul><li>강의 영상(MP4)을 올려 주세요.</li></ul></div>",
+      "css": ".ds-notice { border-radius: 14px; padding: 18px 20px; background: #f2f4f6; color: #191f28; font-family: 'Pretendard Variable', Pretendard, system-ui, sans-serif; font-size: 14.5px; } .ds-notice h2 { margin: 0 0 6px; color: #a8530a; font-size: 15px; font-weight: 700; } .ds-notice ul { margin: 0; padding-left: 18px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Transfer Tracker",
+    "overview": "은행 앱이 송금 한 건의 진행을 보여 주듯, 차시 하나가 어디까지 왔는지를 큰 숫자 하나와 굵은 막대 하나로 보여 준다. 흰 바탕 위에 회색 단계와 짙은 남색 글자, 파란색 하나만 있다. 묶음은 테두리 상자가 아니라 회색 채움과 넉넉한 여백이 만든다.\n\n화면을 보는 사람은 연구팀과, 기술을 잘 모르는 교수·조교다. 그래서 상태는 색 이름이 아니라 한국어 낱말이 달린 알약(배지)으로 말하고, 숫자는 고정폭 숫자로 흔들리지 않게 둔다. 로그 같은 세부는 한 겹 들어간 회색 판 안에 가둔다.\n\n거부하는 것: 이전의 누런 바탕, 연구 도구식 회색 테두리 상자 투성이 화면, 다크 모드 자동 전환.",
+    "keyCharacteristics": [
+      "흰 바탕만 (`color-scheme: light`), 다크 모드 없음.",
+      "강조색은 파랑 하나; 상태색(초록·주황·빨강)은 배지·막대·글자에만.",
+      "테두리 대신 채움: 입력칸, 보조 버튼, 알림, 진행 요약이 모두 회색 채움 위에 놓인다.",
+      "둥근 모서리 12–16px, 그림자는 세그먼트 탭의 흰 조각에만.",
+      "Pretendard 한 가족, 숫자는 tabular-nums, 한국어 줄바꿈은 `keep-all`."
+    ],
+    "rules": [
+      { "name": "The One Blue Rule", "body": "파랑은 \"할 수 있는 것\"과 \"지금 도는 것\"에만 쓴다. 다른 강조색을 더하지 않는다.", "section": "colors" },
+      { "name": "The Fill-Not-Frame Rule", "body": "묶음은 회색 채움(#f2f4f6, #f9fafb)과 여백으로 만든다. 상자 테두리는 쓰지 않고, 선은 목록 줄 사이 1px 머리카락 선(#eef0f3)뿐이다.", "section": "colors" },
+      { "name": "The Paired Status Rule", "body": "상태색은 언제나 짙은 글자 + 같은 색조의 연한 채움 쌍으로 나온다. 연한 채움 위에 회색이나 검은 글자를 얹지 않는다.", "section": "colors" },
+      { "name": "The Steady Digits Rule", "body": "모든 숫자는 tabular-nums로 둔다. 진행률이 바뀌어도 글자 폭이 흔들리지 않아야 한다.", "section": "typography" },
+      { "name": "The Lifted Chip Rule", "body": "그림자는 회색 판 위에 올라온 흰 조각에만 쓴다. 카드·버튼·알림에는 그림자가 없다.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do 묶음을 회색 채움(#f2f4f6 / #f9fafb)과 48px 구역 간격으로 만든다.",
+      "Do 주 동작은 화면당 파란 채움 버튼(#2563eb) 하나로 두고, 나머지는 Fill 버튼으로 둔다.",
+      "Do 멈추기처럼 되돌릴 수 없는 동작은 err-soft(#fff0f1) 위 빨강(#d12a3c) 버튼으로 실행 버튼과 구분한다.",
+      "Do 상태는 한국어 낱말이 달린 배지로 쓰고, 색은 Paired Status Rule의 쌍을 지킨다.",
+      "Do 숫자에 tabular-nums를, 한국어 본문에 `word-break: keep-all`을 둔다.",
+      "Do 움직임은 `cubic-bezier(0.2, 0.8, 0.2, 1)` 150ms로 짧게, prefers-reduced-motion에서는 끈다."
+    ],
+    "donts": [
+      "Don't 누런/베이지 바탕이나 다크 모드를 다시 들이지 않는다.",
+      "Don't 상자에 1px 테두리를 둘러 묶지 않는다. 선은 줄 사이 머리카락 선(#eef0f3)뿐이다.",
+      "Don't 파랑 말고 두 번째 강조색을 만들지 않는다.",
+      "Don't 카드·버튼·알림에 그림자를 주지 않는다. 그림자는 회색 판 위 흰 조각에만.",
+      "Don't Faint(#b0b8c1)를 글자색으로 쓰지 않는다.",
+      "Don't 제목 위에 작은 머리말(eyebrow)이나 글리프 아이콘을 얹지 않는다."
+    ]
+  }
+}

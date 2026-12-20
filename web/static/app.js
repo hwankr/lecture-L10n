@@ -15,7 +15,9 @@ const STEP = { done: "완료", running: "실행 중", pending: "대기", failed:
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const badge = (state) => `<span class="badge ${esc(state)}">${esc(STATE[state] || state)}</span>`;
-const bar = (states) => `<div class="stepbar">${states.map((s) => `<i class="${esc(s)}"></i>`).join("")}</div>`;
+// 진행 막대 하나: 끝난 단계의 비율만큼 채우고, 색은 차시 상태를 따른다
+const pctOf = (done, total) => (total ? Math.round((done / total) * 100) : 0);
+const meter = (done, total, state) => `<div class="meter ${esc(state)}" role="progressbar" aria-label="진행" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}"><i style="width:${pctOf(done, total)}%"></i></div>`;
 
 function clock(sec) {
   if (sec == null) return "";
@@ -104,7 +106,7 @@ function drawList(data) {
     return `<a href="#/l/${esc(l.name)}">
       <span class="name">${esc(l.name)}</span>
       <span>${badge(l.state)}</span>
-      ${bar(l.bar)}
+      ${meter(l.done, l.total, l.state)}
       <span class="note">${l.total ? `${l.done}/${l.total} 단계 · ` : ""}${esc(note)}</span>
     </a>`;
   }).join(""));
@@ -191,8 +193,13 @@ function showLesson(name) {
       <div id="actions" class="actions"></div>
     </div>
     <div id="error"></div>
-    <div id="progress"></div>
     <div id="problems"></div>
+    <div class="progress">
+      <p id="count" class="count"></p>
+      <p id="now" class="now"></p>
+      <div id="meter" class="meter" role="progressbar" aria-label="진행" aria-valuemin="0"><i></i></div>
+      <p id="meta" class="meta"></p>
+    </div>
     <div class="cols">
       <section id="inputs" class="card"></section>
       <section id="outputs" class="card"></section>
@@ -272,20 +279,33 @@ function drawLesson(name, d, local) {
     buttons = `<button class="btn primary" data-act="run" ${can ? "" : "disabled"}>${label}</button>`;
   } else if (d.state === "blocked") {
     buttons = `<button class="btn primary" disabled title="아래 항목을 고치면 실행할 수 있습니다">실행</button>`;
+  } else if (d.state === "need_input") {
+    buttons = `<button class="btn primary" disabled title="빠진 입력 파일을 올리면 실행할 수 있습니다">실행</button>`;
   }
-  const meta = [`${d.done}/${d.total} 단계 완료`];
-  if (d.current) meta.push(`지금 ${d.current.n}번째 단계 ${d.current.name} (${clock(d.current.elapsed)}째)`);
+  const meta = [];
+  if (d.current) meta.push(`이 단계 ${clock(d.current.elapsed)}째`);
   if (d.run && d.state === "running") meta.push(`시작한 지 ${clock(d.run.seconds)}`);
   else if (d.run && d.run.finished) meta.push(`마지막 실행 ${d.run.finished.replace("T", " ")} 종료, ${clock(d.run.seconds)} 걸림`);
   // 구역마다 따로 그린다. 2초마다 바뀌는 것(걸린 시간)과 단추를 한 구역에 두면, 누르는 사이에 단추가 새로 그려져 누른 것이 사라진다
   setHTML($("#title"), `<h1>${esc(name)} ${badge(d.state)}</h1><p class="msg">${esc(d.message)}</p>`);
   setHTML($("#actions"), buttons);
   setHTML($("#error"), local.error ? `<div class="notice bad">${esc(local.error)}</div>` : "");
-  setHTML($("#progress"), `${bar(d.bar)}<p class="meta">${meta.map(esc).join(" · ")}</p>`);
+  // 진행: 막대는 같은 요소의 폭만 바꿔서, 단계가 끝날 때마다 부드럽게 차오르게 한다
+  setHTML($("#count"), `<b>${d.done}</b> / ${d.total} 단계 완료`);
+  setHTML($("#now"), d.current ? `지금 ${d.current.n}번째 단계 · ${esc(d.current.title)}` : "");
+  const m = $("#meter");
+  m.className = `meter ${d.state}`;
+  m.setAttribute("aria-valuemax", d.total);
+  m.setAttribute("aria-valuenow", d.done);
+  m.firstElementChild.style.width = pctOf(d.done, d.total) + "%";
+  setHTML($("#meta"), meta.map(esc).join(" · "));
 
+  const li = (p) => `<li>${esc(p)}</li>`;
+  const more = d.problems.slice(2);
   setHTML($("#problems"), d.problems.length ? `
     <div class="notice"><h2>시작하기 전에 고쳐야 할 것</h2>
-    <ul>${d.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></div>` : "");
+    <ul>${d.problems.slice(0, 2).map(li).join("")}</ul>
+    ${more.length ? `<details><summary>${more.length}개 더 보기</summary><ul>${more.map(li).join("")}</ul></details>` : ""}</div>` : "");
 
   // 입력
   setHTML($("#inputs"), `<h2>입력</h2><ul class="files">${d.inputs.map((f) => {
@@ -336,7 +356,7 @@ function drawLesson(name, d, local) {
       <td class="l">${s.log ? `<a href="${base}/logs/${esc(s.name)}" target="_blank" rel="noopener">로그</a>` : ""}</td>`);
   }
   setHTML($("#runlog"), d.has_run_log
-    ? `<p class="meta" style="margin-bottom:0"><a href="${base}/logs/run" target="_blank" rel="noopener">전체 실행 로그 보기</a></p>` : "");
+    ? `<p class="runlog"><a href="${base}/logs/run" target="_blank" rel="noopener">전체 실행 로그 보기</a></p>` : "");
 
   // 로그: 실행 중인 단계나 실패한 단계의 출력 끝부분
   const box = $("#logbox"), pre = $("#log");
@@ -359,6 +379,11 @@ function route() {
   view.onclick = view.onchange = null;
   const path = location.hash.replace(/^#\/?/, "");
   const lesson = path.match(/^l\/([A-Za-z0-9_-]+)$/);
+  // 지금 보는 화면의 메뉴를 표시한다 (차시 하나는 목록 쪽)
+  for (const a of document.querySelectorAll(".top nav a")) {
+    const on = a.getAttribute("href") === (path === "new" ? "#/new" : "#/");
+    if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
   if (path === "new") showNew();
   else if (lesson) showLesson(lesson[1]);
   else showList();
