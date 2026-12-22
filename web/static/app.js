@@ -74,6 +74,113 @@ function upload(name, kind, body, onProgress) {
   });
 }
 
+// ---------- 단계별 결과 ----------
+
+const ROWS = 100;        // 표와 글은 앞부분만 보여 주고, 나머지는 내려받아 본다
+const CHARS = 20000;
+
+// CSV를 줄마다 칸으로 나눈다 (따옴표로 묶인 칸 안의 쉼표와 줄바꿈을 지킨다). limit 줄까지만 읽는다
+function parseCSV(text, limit) {
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  for (let i = text.charCodeAt(0) === 0xfeff ? 1 : 0; i < text.length && rows.length < limit; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c !== '"') cell += c;
+      else if (text[i + 1] === '"') { cell += c; i++; }
+      else quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; }
+    else if (c !== "\r") cell += c;
+  }
+  if (rows.length < limit && (cell || row.length)) rows.push([...row, cell]);
+  return rows;
+}
+
+function groupHTML(g, base) {
+  const url = (f) => `${base}/files/${f.file.split("/").map(encodeURIComponent).join("/")}`;
+  const file = (f) => f.file.split("/").pop();
+  const down = (f) => `<span>${esc(file(f))} · ${size(f.size)}</span><a class="btn small" href="${url(f)}?download=1">내려받기</a>`;
+  let body;
+  if (g.kind === "image") {
+    body = `<div class="shots">${g.files.map((f) => `<a href="${url(f)}" target="_blank" rel="noopener">
+      <img src="${url(f)}" alt="${esc(g.label)} ${esc(file(f))}" loading="lazy"><span>${esc(file(f))}</span></a>`).join("")}</div>`;
+  } else {
+    body = g.files.map((f) => {
+      const under = `<div class="under">${down(f)}</div>`;
+      // 영상을 미리 읽으면 연결을 붙잡고 있어서, 여러 단계를 펼쳤을 때 그림과 상태 읽기가 막힌다. 누를 때 읽는다
+      if (g.kind === "video") return `<video controls preload="none" src="${url(f)}"></video>${under}`;
+      if (g.kind === "audio") return `<audio controls preload="none" src="${url(f)}"></audio>${under}`;
+      if (g.kind === "file") return under;
+      const peek = `<div class="peek" data-kind="${g.kind}" data-url="${url(f)}"></div>`;
+      return g.files.length === 1 ? peek + under
+        : `<details class="fold"><summary>${esc(file(f))}</summary>${peek}${under}</details>`;
+    }).join("");
+  }
+  const count = g.files.length > 1 ? ` <span class="muted">${g.files.length}개</span>` : "";
+  return `<div class="group"><h3>${esc(g.label)}${count}</h3><p class="muted">${esc(g.note)}</p>${body}</div>`;
+}
+
+// 표나 글 파일의 앞부분을 채운다
+async function fillPeek(el) {
+  if (el.dataset.filled) return;
+  el.dataset.filled = "1";
+  el.innerHTML = `<p class="muted">불러오는 중입니다.</p>`;
+  try {
+    const res = await fetch(el.dataset.url);
+    if (!res.ok) throw new Error(`${res.status}`);
+    const text = await res.text();
+    let cut = "";
+    if (el.dataset.kind === "table") {
+      const rows = parseCSV(text, ROWS + 2);
+      if (rows.length > ROWS + 1) { rows.pop(); cut = `앞의 ${ROWS}줄만 보입니다.`; }
+      const line = (r, tag) => `<tr>${r.map((c) => `<${tag}>${esc(c)}</${tag}>`).join("")}</tr>`;
+      el.innerHTML = `<div class="sheet" tabindex="0"><table><thead>${line(rows[0] || [], "th")}</thead>
+        <tbody>${rows.slice(1).map((r) => line(r, "td")).join("")}</tbody></table></div>`;
+    } else {
+      if (text.length > CHARS) cut = "앞부분만 보입니다.";
+      el.innerHTML = `<pre class="log" tabindex="0">${esc(text.slice(0, CHARS))}</pre>`;
+    }
+    if (cut) el.insertAdjacentHTML("beforeend", `<p class="muted cut">${cut} 전체는 내려받아 봅니다.</p>`);
+  } catch (e) {
+    delete el.dataset.filled;
+    el.innerHTML = `<p class="error">파일을 읽지 못했습니다 (${esc(e.message)}).</p>`;
+  }
+}
+
+// 단계 줄 아래에 결과를 펼치거나 접는다. 펼친 줄은 다시 그리지 않으므로 보던 영상이 끊기지 않는다
+async function toggleResults(name, step) {
+  const tr = $(`#steprows tr[data-step="${step}"]`);
+  const shown = $(`#steprows tr[data-results="${step}"]`);
+  if (shown) shown.remove();
+  else {
+    const base = `/api/lessons/${name}`;
+    const row = document.createElement("tr");
+    row.className = "results";
+    row.dataset.results = step;
+    row.innerHTML = `<td colspan="5"><div class="inside"><p class="muted">불러오는 중입니다.</p></div></td>`;
+    tr.after(row);
+    markOpen(step);
+    const cell = row.firstElementChild.firstElementChild;
+    try {
+      const { groups } = await api("GET", `/lessons/${name}/steps/${step}`);
+      cell.innerHTML = groups.map((g) => groupHTML(g, base)).join("");
+      cell.querySelectorAll(".group > .peek").forEach(fillPeek);
+      cell.querySelectorAll("details").forEach((d) => d.addEventListener("toggle", () => d.open && fillPeek($(".peek", d))));
+    } catch (e) { cell.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+  }
+  markOpen(step);
+}
+
+function markOpen(step) {
+  const btn = $(`#steprows tr[data-step="${step}"] [data-act="results"]`);
+  const open = !!$(`#steprows tr[data-results="${step}"]`);
+  if (!btn || btn.getAttribute("aria-expanded") === String(open)) return;
+  btn.setAttribute("aria-expanded", open);
+  btn.textContent = open ? "접기" : "결과 보기";
+}
+
 // ---------- 차시 목록 ----------
 
 function showList() {
@@ -247,6 +354,7 @@ function showLesson(name) {
     else if (what === "stop") { local.confirmStop = true; draw(); }
     else if (what === "stop-yes") act("stop");
     else if (what === "stop-no") { local.confirmStop = false; draw(); }
+    else if (what === "results") toggleResults(name, el.dataset.step);
     else if (what === "version") { local.version = el.dataset.file; draw(); }
   };
   view.onchange = async (ev) => {
@@ -353,7 +461,10 @@ function drawLesson(name, d, local) {
         &nbsp;${esc(s.title)}${s.reason ? `<span class="why">${esc(s.reason)}</span>` : ""}</td>
       <td class="s">${s.state === "running" ? `<span class="spin"></span>` : ""}${esc(STEP[s.state] || s.state)}</td>
       <td class="t">${s.state === "running" ? clock(s.elapsed) + "째" : clock(s.seconds)}</td>
-      <td class="l">${s.log ? `<a href="${base}/logs/${esc(s.name)}" target="_blank" rel="noopener">로그</a>` : ""}</td>`);
+      <td class="l">${s.results ? `<button class="btn small" data-act="results" data-step="${esc(s.name)}" aria-expanded="false" aria-label="${esc(s.name)} 단계 결과">결과 보기</button>` : ""}
+        ${s.log ? `<a href="${base}/logs/${esc(s.name)}" target="_blank" rel="noopener">로그</a>` : ""}</td>`);
+    if (!s.results) rows.querySelector(`tr[data-results="${s.name}"]`)?.remove();   // 다시 도는 단계의 지난 결과는 접는다
+    markOpen(s.name);
   }
   setHTML($("#runlog"), d.has_run_log
     ? `<p class="runlog"><a href="${base}/logs/run" target="_blank" rel="noopener">전체 실행 로그 보기</a></p>` : "");

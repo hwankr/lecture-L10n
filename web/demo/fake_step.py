@@ -3,7 +3,7 @@
 
     python fake_step.py <단계 이름>        차시 폴더에서 실행된다
 
-영상 결과는 올린 강의 영상의 사본, 영문 강의자료는 올린 강의자료의 사본이다. 나머지는 내용 없는 파일이다.
+영상 결과는 올린 강의 영상의 사본, 영문 강의자료는 올린 강의자료의 사본, 그림은 회색 한 장이다. 나머지는 내용 없는 파일이다.
 
 환경변수 (웹 서버를 켤 때 주면 여기까지 전해진다):
     L10N_DEMO_SEC     단계 하나에 걸리는 시간(초). 기본 2. 긴 단계(screen, transcribe, dub, move)는 그 3배
@@ -12,8 +12,10 @@
 import json
 import os
 import shutil
+import struct
 import sys
 import time
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
@@ -24,13 +26,22 @@ LONG = {"screen", "transcribe", "dub", "move"}
 PAGES = ["page_01", "page_02"]
 
 
+def grey_png(w=320, h=180):
+    """화면에서 열리는 회색 그림 한 장."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + b"\xd8" * w) * h
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 def make(rel):
     p = Path(rel)
     if rel.endswith("/"):   # 폴더: 페이지 두 장이 있는 것처럼
         p.mkdir(parents=True, exist_ok=True)
         as_json = rel in ("work/lines/", "align/")
         for page in PAGES:
-            (p / (page + (".json" if as_json else ".png"))).write_text("{}" if as_json else "demo", encoding="utf-8")
+            (p / (page + (".json" if as_json else ".png"))).write_bytes(b"{}" if as_json else grey_png())
         return
     p.parent.mkdir(parents=True, exist_ok=True)
     if p.suffix == ".mp4":

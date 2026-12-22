@@ -10,7 +10,7 @@
     - 새 차시: 이름을 정하고 영상(MP4)과 강의자료(PPTX)를 올리면 lessons\\<이름> 폴더에 lecture01.mp4, slides_ko.pptx로 저장한다.
     - 실행: python scripts\\run_all.py --lesson <폴더> 를 따로 도는 프로세스로 띄운다 (runner.py). 한 번에 한 차시만 돌고 나머지는 줄을 선다.
     - 진행 상태: run_all.py가 적는 work\\run_all\\status.json과 단계별 로그를 읽어 보여 준다.
-    - 결과: 영문 강의자료와 합본 영상을 화면에서 보고 내려받는다.
+    - 결과: 영문 강의자료와 합본 영상을 화면에서 보고 내려받는다. 단계마다 만든 중간 결과도 펼쳐 볼 수 있다.
 
 주소:
     GET  /api/lessons                         차시 목록과 상태
@@ -20,6 +20,7 @@
     POST /api/lessons/<이름>/run               실행 (대기 줄에 넣기). 멈췄거나 실패한 차시는 그 단계부터 이어서 한다
     POST /api/lessons/<이름>/stop              멈추기 (대기 중이면 줄에서 빼기)
     GET  /api/lessons/<이름>/logs/<단계|run>    단계별 로그, 전체 실행 로그
+    GET  /api/lessons/<이름>/steps/<단계>       그 단계가 만든 결과 파일 목록 (끝난 단계만)
     GET  /api/lessons/<이름>/files/<경로>       결과 파일 (?download=1 이면 내려받기)
 
 로그인이 없다. 기본으로 이 컴퓨터(127.0.0.1)에서만 열린다. 실행하면 API 요금이 나가므로 --host로 밖에 열 때는 주의한다.
@@ -91,6 +92,10 @@ def create_app(jobs, local_only=True, demo=False):
     @app.get("/api/lessons/<name>/logs/<which>")
     def log(name, which):
         return Response(read_bytes(jobs.log_path(name, which)), content_type="text/plain; charset=utf-8")
+
+    @app.get("/api/lessons/<name>/steps/<step>")
+    def step_results(name, step):
+        return jsonify(groups=jobs.step_results(name, step))
 
     @app.get("/api/lessons/<name>/files/<path:rel>")
     def output(name, rel):

@@ -43,6 +43,59 @@ OUTPUT_LABELS = {
 }
 
 
+# 단계마다 화면에서 펼쳐 볼 수 있는 결과: (차시 폴더 안의 경로나 무늬, 이름, 설명). 없는 파일은 화면에 나오지 않는다.
+STEP_RESULTS = {
+    "pptx": [("slides_en.pptx", "영문 강의자료", "번역하고 레이아웃을 보정한 PPTX"),
+             ("work/pptx/translate.csv", "문단별 번역", "원문과 번역문"),
+             ("work/pptx/fix.csv", "레이아웃 보정 기록", "넘친 글상자를 어떻게 맞췄는지")],
+    "slides": [("ko/*", "한국어 슬라이드", "강의자료를 슬라이드마다 내보낸 그림")],
+    "timeline": [("timeline.csv", "페이지 시간표", "몇 초에 몇 페이지가 떠 있는지"),
+                 ("work/check/*.jpg", "구간별 확인 그림", "영상 화면과, 같은 페이지로 판단한 슬라이드")],
+    "pages": [("pages/*.png", "페이지별 화면", "필기가 가장 적은 순간의 영상 화면")],
+    "lines": [("work/lines/*.json", "글자 줄 위치", "페이지마다 찾은 줄의 자리와 글자")],
+    "spec": [("work/spec/*_en.png", "써넣어 본 화면", "번역을 줄 자리에 넣어 본 것"),
+             ("work/spec/*_lines.png", "줄 번호를 표시한 화면", "번역을 요청할 때 함께 보낸 그림"),
+             ("screen_spec.json", "화면 번역 사양", "줄 자리마다 써넣을 영어 문장")],
+    "render": [("prepared_en/*.png", "영문 화면", "번역을 원본 줄 자리에 써넣은 화면"),
+               ("pages_ko/*.png", "한국어 화면", "페이지를 알아볼 때 비교하는 원본 화면")],
+    "screen": [("runs/rt_prepared/out.mp4", "영문 화면 영상", "슬라이드만 영어로 바꾼 것. 필기는 원래 자리, 소리는 원래 강의"),
+               ("runs/rt_prepared/events.csv", "화면 전환 기록", "언제 어느 페이지로 바꿨는지")],
+    "transcribe": [("subs/ko.srt", "한국어 전사", "시각이 붙은 한국어 자막")],
+    "translate": [("subs/en.srt", "영어 자막", "전사를 번역한 자막")],
+    "subs": [("out/out_en_subs.mp4", "영문 화면 + 영어 자막", "필기는 원래 자리, 소리는 원래 강의")],
+    "say": [("dub/say.json", "읽을 문장", "자막 문장(en)과 소리 내어 읽을 문장(say)")],
+    "dub": [("out/out_en_dub.mp4", "영문 화면 + 영어 자막 + 영어 음성", "필기는 원래 자리"),
+            ("dub/en.wav", "영어 음성", "합성한 음성만"),
+            ("dub/report.csv", "음성 배치 기록", "문장마다 시작 시각, 밀린 시간, 빠르기")],
+    "dub_bg": [("out/out_en_dub_bg.mp4", "영어 음성 + 원래 소리", "원래 강의 소리를 작게 깐 것. 필기는 원래 자리")],
+    "ink": [("ink/check/*.jpg", "필기 확인 그림", "지우기 직전 화면에 획 번호와 분류를 표시한 것"),
+            ("ink/summary.txt", "요약", "획 수와 분류별 집계"),
+            ("ink/events.csv", "획 목록", "획마다 시각, 자리, 모양, 무엇에 한 필기인지")],
+    "pairs": [("align_spec.json", "짝 목록", "한국어 구와 영어 구"),
+              ("work/pairs/*_lines.png", "줄 그림", "짝 목록을 요청할 때 보낸 그림")],
+    "align": [("align/check/*.jpg", "대응 확인 그림", "위는 한국어 화면, 아래는 영문 화면. 같은 번호와 색이 한 짝"),
+              ("align/page_??.csv", "대응표", "짝마다 양쪽 화면에서의 자리")],
+    "move": [("out/out_en_ink.mp4", "필기를 옮긴 영상", "영문 화면 + 옮긴 필기, 소리는 원래 강의"),
+             ("out/move_ink_report.csv", "옮긴 필기 목록", "획마다 어느 구에서 어느 구로 옮겼는지")],
+    "merge": [("out/out_en_ink_dub.mp4", *OUTPUT_LABELS["out/out_en_ink_dub.mp4"]),
+              ("out/out_en_ink_dub_bg.mp4", *OUTPUT_LABELS["out/out_en_ink_dub_bg.mp4"]),
+              ("out/out_en_ink_subs.mp4", *OUTPUT_LABELS["out/out_en_ink_subs.mp4"])],
+}
+KINDS = {".mp4": "video", ".wav": "audio", ".png": "image", ".jpg": "image", ".jpeg": "image",
+         ".csv": "table", ".srt": "text", ".txt": "text", ".json": "text"}   # 그 밖의 것은 내려받기만 한다
+
+
+def step_groups(lesson, step):
+    """한 단계가 남긴 결과 파일을 STEP_RESULTS의 묶음대로 모은다. 파일이 없는 묶음은 뺀다."""
+    groups = []
+    for pattern, label, note in STEP_RESULTS.get(step, []):
+        found = sorted(p for p in lesson.glob(pattern) if has_file(p) and not p.name.startswith("."))
+        if found:
+            groups.append({"label": label, "note": note, "kind": KINDS.get(found[0].suffix.lower(), "file"),
+                           "files": [{"file": p.relative_to(lesson).as_posix(), "size": p.stat().st_size} for p in found]})
+    return groups
+
+
 class Refused(Exception):
     """받아들일 수 없는 요청. code는 HTTP 상태 코드, extra는 응답에 함께 넣을 것."""
 
@@ -361,6 +414,7 @@ class Jobs:
                 if step["state"] in ("done", "failed"):
                     step["seconds"] = s.get("seconds")
             step["log"] = self.step_log(lesson, n, row["name"]).is_file()
+            step["results"] = detail and step["state"] == "done" and bool(step_groups(lesson, row["name"]))
             steps.append(step)
 
         by_state = lambda state: next((s for s in steps if s["state"] == state), None)   # noqa: E731
@@ -456,9 +510,24 @@ class Jobs:
             raise Refused("아직 로그가 없습니다.", 404)
         return path
 
+    def step_results(self, name, step):
+        """단계 하나의 결과 묶음. 최종 결과와 마찬가지로 그 단계가 끝난 뒤에만 내준다."""
+        found = next((s for s in self.view(name)["steps"] if s["name"] == step), None)
+        if found is None:
+            raise Refused(f"없는 단계입니다: {step}", 404)
+        if found["state"] != "done":
+            raise Refused("이 단계가 아직 끝나지 않았습니다.", 404)
+        return step_groups(self.dir(name), step)
+
     def output_path(self, name, rel):
-        out = next((o for o in self.view(name)["outputs"] if o["file"] == rel), None)
+        """내줄 수 있는 파일은 최종 결과와, 끝난 단계의 결과 목록에 있는 것뿐이다."""
+        view = self.view(name)
+        out = next((o for o in view["outputs"] if o["file"] == rel), None)
         if out is None:
+            lesson = self.dir(name)
+            if any(f["file"] == rel for s in view["steps"] if s["results"]
+                   for g in step_groups(lesson, s["name"]) for f in g["files"]):
+                return lesson / rel
             raise Refused(f"내려받을 수 없는 파일입니다: {rel}", 404)
         if not out["ready"]:
             raise Refused("아직 만들어지지 않았습니다.", 404)
