@@ -10,10 +10,12 @@
                    summary.json    말한 뒤 자막에 나오기까지 걸린 시간, 떴다가 바뀐 정도, 사용한 토큰
                    방식별 .ass     영상에 입혀 볼 자막 (말한 시각 기준, 늦추지 않음)
 
-하는 일: 말하는 동안 0.6초마다 지금까지의 말을 전사해 초안을 번역해 띄운다.
-        말이 끊기면 그 구간 전체를 다시 전사하고 번역해 초안을 바꾼다. (구간 나누기와 전사는 live_speech.py와 같다)
-        번역할 때는 이미 떠 있는 영어를 함께 보내, 되도록 뒤에 이어 쓰게 한다. 글이 자꾸 바뀌면 읽기 어렵기 때문이다.
-비교하는 방식: 말이 끝난 뒤에만 띄우기 / 초안도 Sonnet / 초안만 Haiku. 한 번 돌려 같은 음성으로 함께 잰다.
+하는 일: 말하는 동안 0.6초마다 지금까지의 말을 전사하고, 말이 끊기면 그 구간 전체를 다시 전사한다.
+        (구간 나누기와 전사는 live_speech.py와 같다) 전사할 때마다 번역해 자막에 반영한다.
+자막을 띄우는 방식 (--tracks. 여러 개를 고르면 같은 음성으로 함께 잰다):
+    append_sonnet, append_haiku   떠 있는 글은 그대로 두고 뒤에만 이어 쓴다. 뜻이 틀렸을 때만 그 줄을 고친다 (기본)
+    draft_sonnet, draft_haiku     초안을 띄우고 매번 새 번역으로 바꾼다. 확정은 Sonnet. 빠르지만 글이 자주 바뀐다
+    final_only                    말이 끝난 뒤에만 띄운다. 글이 바뀌지 않지만 느리다
 """
 import argparse
 import json
@@ -49,11 +51,31 @@ Rules:
 - The Korean comes from automatic speech recognition and contains misrecognized words: English terms written as meaningless Korean ("랜덤 변협", "랜덤베리블" = random variable; "민" = mean), near-homophones ("일치함수" = 일차함수, a linear function), spoken math written letter by letter ("A, X, 플러스, B, Y" = aX + bY). Work out from the context and the slides what the lecturer said, then translate that.
 - Write short, natural English. Drop fillers and false starts. Never drop a technical statement.
 - Use the terminology and notation of the slides. Write math as notation: aX + b, f_X(x), E(X), m_X, 1/6.
-- Write no Korean characters. When the lecturer talks about a Korean word itself, write "the Korean term".
+- Write no notes or explanations. Write no Korean characters. When the lecturer talks about a Korean word itself, write "the Korean term".
 
 Reply with one line and nothing else:
 EN: the English for the current line
 If there is nothing to show yet, reply "EN: -".
+"""
+APPEND = """You write live English captions for a Korean university lecture, for students sitting in the classroom. The captions roll on like a live broadcast: words that are on screen stay there, and you only add words after them.
+
+Each request gives the recent lines (Korean, and the English on screen) and the line being spoken now, with the English already on screen for it. The current line is either UNFINISHED (the lecturer is still speaking, and the last words may be cut off or misheard) or FINISHED.
+
+Rules:
+- Work like a simultaneous interpreter. Add English only for the Korean of the current line that the screen does not cover yet. Never repeat what is on screen, and never add content that has not been said.
+- Your words are placed directly after the last English word on screen, which is the end of this line, or the end of the previous line when this line has nothing yet. The whole must read as one correct English text, so continue an open sentence, or start a new one if the last one is complete.
+- Korean puts the verb last and modifiers first. Choose openings that can be continued in Korean order ("What this shows is", "As for the mean,"). While a line is UNFINISHED and the new words only make sense together with words still to come, wait: reply "ADD: -". Do not guess the verb. When a whole phrase is already clear, do not wait.
+- When a line is FINISHED, everything said in it must be covered after your words. When it already is, reply "ADD: -".
+- When a line opens with the verb that completes the previous line, complete that sentence: after "the basic knowledge and theory of probability", "습득하겠습니다" adds "is what we will learn."
+- The Korean comes from automatic speech recognition and contains misrecognized words: English terms written as meaningless Korean ("랜덤 변협", "랜덤베리블" = random variable; "민" = mean), near-homophones ("일치함수" = 일차함수, a linear function), spoken math written letter by letter ("A, X, 플러스, B, Y" = aX + bY). Work out from the context and the slides what the lecturer said, then translate that.
+- Write short, natural English. Drop fillers and false starts. Never drop a technical statement.
+- Use the terminology and notation of the slides. Write math as notation: aX + b, f_X(x), E(X), m_X, 1/6.
+- Write no notes or explanations. Write no Korean characters. When the lecturer talks about a Korean word itself, write "the Korean term".
+
+Reply with one line and nothing else:
+ADD: the words to add
+or, only when the English on screen for the current line says something wrong (not for style):
+FIX: the whole corrected English for the current line
 """
 HANGUL = re.compile(r"[가-힣]")
 
@@ -61,8 +83,9 @@ HANGUL = re.compile(r"[가-힣]")
 class Track:
     """자막을 띄우는 방식 하나. 구간마다 화면에 뜬 글과, 바뀔 때마다의 기록을 갖는다."""
 
-    def __init__(self, name, draft, final):
-        self.name, self.draft, self.final = name, draft, final
+    def __init__(self, name, draft, final, append=False):
+        self.name, self.draft, self.final, self.append = name, draft, final, append
+        self.finished, self.latest, self.fixes = queue.Queue(), None, 0     # 이어 쓰는 방식에서 차례를 기다리는 요청
         self.screen, self.order, self.events = {}, {}, []
         self.lock = threading.Lock()
 
@@ -93,6 +116,9 @@ class Live:
         self.t0 = time.perf_counter()
         worker = threading.Thread(target=self.stt_loop, daemon=True)
         worker.start()
+        writers = [threading.Thread(target=self.append_loop, args=(t,), daemon=True) for t in self.tracks if t.append]
+        for w in writers:
+            w.start()
         tick = self.args.start
         while tick < self.stop:
             tick = min(tick + ls.TICK, self.stop)
@@ -105,6 +131,10 @@ class Live:
                     self.closed.put(s)
         self.closed.put(None)
         worker.join()
+        for t in self.tracks:
+            t.finished.put(None)
+        for w in writers:
+            w.join()
         self.pool.shutdown(wait=True)
 
     def transcribe(self, start, end):
@@ -149,12 +179,36 @@ class Live:
 
     def ask(self, seg, start, heard, ko, order, final):
         for track in self.tracks:
-            if final or track.draft:
+            if track.append and final:
+                track.finished.put((seg, start, heard, ko, order, True))
+            elif track.append:
+                track.latest = (seg, start, heard, ko, order, False)
+            elif final or track.draft:
                 self.pool.submit(self.translate, track, seg, start, heard, ko, order, final)
+
+    def append_loop(self, track):
+        """이어 쓰려면 앞의 답을 알아야 하므로 한 번에 하나씩 보낸다. 끝난 구간이 먼저이고, 초안은 가장 새것만 보낸다."""
+        closed = 0
+        while True:
+            try:
+                job = track.finished.get_nowait()
+                if job is None:
+                    return
+                closed = job[0]
+            except queue.Empty:
+                job, track.latest = track.latest, None
+                if job is None or job[0] <= closed:
+                    time.sleep(0.01)
+                    continue
+                if job[0] > closed + 1:          # 앞 구간이 아직 끝나지 않았다. 조금 뒤에 다시 본다
+                    track.latest = track.latest or job
+                    time.sleep(0.01)
+                    continue
+            self.translate(track, *job)
 
     def translate(self, track, seg, start, heard, ko, order, final):
         if not ko:
-            return track.show(seg, order, ko, "", heard, self.now(), final)
+            return track.show(seg, order, ko, track.screen.get(seg, "") if track.append else "", heard, self.now(), final)
         text = "".join(f"KO: {self.ko.get(i, '')}\nEN: {track.screen.get(i, '')}\n" for i in range(max(1, seg - HISTORY), seg))
         page = ts.page_at(self.timeline, start)
         user = (f"Recent lines:\n{text}\n" if text else "") + f"Current line, {'FINISHED' if final else 'UNFINISHED'}" + \
@@ -162,7 +216,11 @@ class Live:
         if track.screen.get(seg):
             user += f"On screen now: {track.screen[seg]}\n"
         try:
-            en, _, _ = (track.final if final else track.draft)(user, self.now)
+            en = (track.final if final else track.draft)(user, self.now)[0]
+            if track.append:
+                old = track.screen.get(seg, "")
+                track.fixes += en.startswith("FIX ")
+                en = en[4:] if en.startswith("FIX ") else f"{old} {en}".strip()
         except Exception as e:
             self.errors.append(f"번역 {track.name} {seg}: {type(e).__name__}: {str(e)[:200]}")
             return
@@ -182,7 +240,9 @@ def word_lags(track, segs, words):
     for s in segs:
         inside = [w for w in words if s["start"] <= (w["start"] + w["end"]) / 2 < s["end"]]
         total, full = sum(letters(w["word"]) for w in inside), letters(s.get("ko", ""))
-        events = [e for e in track.events if e["seg"] == s["id"] and e["en"]]
+        mine = [e for e in track.events if e["seg"] == s["id"]]
+        # 글이 그대로이면(번역이 뒷말을 더 기다린 경우) 새로 들은 말이 자막에 나온 것이 아니다
+        events = [e for i, e in enumerate(mine) if e["en"] and (e["final"] or i == 0 or e["en"] != mine[i - 1]["en"])]
         if not (inside and events and full):
             continue
         used = 0
@@ -211,6 +271,19 @@ def erased(track):
     return round(gone / max(1, total), 2)
 
 
+class Appender(ls.Translator):
+    """ADD 또는 FIX로 시작하는 답을 읽는다. FIX이면 글 앞에 "FIX "를 붙여 돌려준다."""
+
+    @staticmethod
+    def parse(text):
+        m = re.search(r"^(ADD|FIX):[ \t]*(.*)$", text, re.M)
+        if not m:
+            raise ValueError(f"형식이 다른 응답: {text[:80]}")
+        body = m.group(2).strip()
+        body = "" if body == "-" else body
+        return ("FIX " + body if m.group(1) == "FIX" and body else body), ""
+
+
 def summarize(live, words):
     res = {"구간": len(live.segs), "오류": live.errors, "전사 한 번": ls.spread(live.stt_sec), "전사 횟수": len(live.stt_sec), "방식": {}}
     start = {s["id"]: s["start"] for s in live.segs}
@@ -225,7 +298,7 @@ def summarize(live, words):
             "말한 뒤 자막에 나오기까지": ls.spread(word_lags(tr, live.segs, words)),
             "말을 시작한 뒤 첫 글자까지": ls.spread([t - start[i] for i, t in first.items() if i in start]),
             "말이 끝난 뒤 확정까지": ls.spread([e["t"] - end[e["seg"]] for e in finals]),
-            "바뀐 단어 비율": erased(tr), "자막이 바뀐 횟수": len(tr.events),
+            "바뀐 단어 비율": erased(tr), "줄을 고친 횟수": tr.fixes, "자막이 바뀐 횟수": len(tr.events),
             "한글이 남은 구간": [e["seg"] for e in finals if HANGUL.search(e["en"])],
             "토큰": {"초안": tr.draft.usage if tr.draft else None, "확정": tr.final.usage}}
     return res
@@ -262,6 +335,8 @@ def main():
     ap.add_argument("--replay-wait", type=float, default=0.3)
     ap.add_argument("--model", default="claude-sonnet-5-5")
     ap.add_argument("--fast-model", default="claude-haiku-5-5")
+    ap.add_argument("--tracks", nargs="+", default=["append_sonnet"],
+                    choices=["append_sonnet", "append_haiku", "draft_sonnet", "draft_haiku", "final_only"])
     ap.add_argument("--slides", default="screen_spec.json")
     ap.add_argument("--timeline", default="timeline.csv")
     ap.add_argument("--terms", default="terms_ko.txt")
@@ -274,10 +349,13 @@ def main():
     audio = ls.read_audio(args, out)
     print("전사와 번역 준비 중")
     stt = (ls.Whisper if args.stt == "whisper" else ls.Replay)(args, audio)
-    system = ts.build_system(ts.load_slides(args.slides), args.terms).replace(ts.SYSTEM, SYSTEM)
-    make = lambda model: ls.Translator(model, system)
-    tracks = [Track("final_only", None, make(args.model)), Track("draft_sonnet", make(args.model), make(args.model)),
-              Track("draft_haiku", make(args.fast_model), make(args.model))]
+    common = ts.build_system(ts.load_slides(args.slides), args.terms)
+    tracks = []
+    for name in args.tracks:
+        how, _, size = name.partition("_")
+        cls, system = (Appender, APPEND) if how == "append" else (ls.Translator, SYSTEM)
+        fast, best = (cls(m, common.replace(ts.SYSTEM, system)) for m in (args.fast_model if size == "haiku" else args.model, args.model))
+        tracks.append(Track(name, None if how == "final" else fast, fast if how == "append" else best, how == "append"))
     for t in {id(x): x for tr in tracks for x in (tr.draft, tr.final) if x}.values():
         t("Current line, FINISHED (slide 1):\nKO: 자, 시작하겠습니다.\n", time.perf_counter)     # 첫 연결은 느리다
         t.usage = dict.fromkeys(t.usage, 0)

@@ -193,6 +193,10 @@ class Translator:
         self.usage = {"requests": 0, "input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
         self.lock = threading.Lock()
 
+    @staticmethod
+    def parse(text):
+        return parse(text)
+
     def __call__(self, user, now):
         """돌려주는 것: (자막 문장, 읽을 문장, 첫 글자가 온 시각)"""
         first, text = None, ""
@@ -212,7 +216,7 @@ class Translator:
             self.usage["cache_read"] += u.cache_read_input_tokens or 0
         if msg.stop_reason != "end_turn":
             raise ValueError(f"응답이 끝까지 오지 않음 ({msg.stop_reason})")
-        en, say = parse(text)
+        en, say = self.parse(text)
         return en, say, first
 
 
