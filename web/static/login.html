@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>로그인 · 강의 현지화</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top"><a class="brand" href="/">강의 현지화</a></header>
+<main class="login">
+  <h1>로그인</h1>
+  <p class="msg">전달받은 비밀번호를 넣으면 영어로 옮긴 강의를 볼 수 있습니다.</p>
+  <form id="login" class="form">
+    <label>비밀번호
+      <input type="password" name="password" required autocomplete="current-password" autofocus>
+    </label>
+    <div id="msg" role="alert"></div>
+    <button class="btn primary" type="submit">들어가기</button>
+  </form>
+</main>
+<script>
+"use strict";
+const form = document.getElementById("login"), msg = document.getElementById("msg");
+form.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const button = form.querySelector("button"), input = form.elements.password;
+  button.disabled = true;
+  msg.innerHTML = "";
+  let why = "서버에 연결하지 못했습니다. 잠시 뒤에 다시 해 주세요.";
+  try {
+    const res = await fetch("/api/login", { method: "POST", body: JSON.stringify({ password: input.value }),
+      headers: { "Content-Type": "application/json", "X-Requested-With": "l10n-web" } });
+    if (res.ok) return location.reload();   // 같은 주소가 이제 차시 화면을 준다 (#/l/이름 도 그대로 남는다)
+    why = (await res.json().catch(() => ({}))).error || `로그인하지 못했습니다 (${res.status})`;
+  } catch { /* 연결 실패: 위의 말 그대로 */ }
+  const box = document.createElement("div");
+  box.className = "notice bad";
+  box.textContent = why;
+  msg.replaceChildren(box);
+  button.disabled = false;
+  input.select();
+});
+</script>
+</body>
+</html>

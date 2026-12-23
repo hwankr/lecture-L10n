@@ -429,10 +429,10 @@ class Jobs:
         elif position:
             state = "queued"
             message = "앞의 작업이 끝나면 시작합니다." + (f" 대기 줄의 {position}번째입니다." if position > 1 else "")
+        elif not todo:   # 입력보다 먼저 본다. 결과만 옮겨 온 차시(pack.py)에는 강의 영상이 없다
+            state, message = "done", "모든 단계가 끝났습니다."
         elif missing:
             state, message = "need_input", "입력 파일을 올려야 합니다: " + ", ".join(missing)
-        elif not todo:
-            state, message = "done", "모든 단계가 끝났습니다."
         elif problems:
             state, message = "blocked", "시작하기 전에 고쳐야 할 것이 있습니다."
         elif failed:

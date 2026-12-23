@@ -6,6 +6,7 @@
 *.PNG
 *.jpg
 *.jpeg
+*.zip
 
 # 다시 만들 수 있는 폴더
 lessons/*/pages/
@@ -22,8 +23,15 @@ meeting_*/*/result/
 # 웹 시험 모드(web\app.py --demo)에서 만든 차시
 web/demo/lessons/
 
-# API 키가 든 파일. 절대 올리지 않는다
+# API 키와 비밀번호가 든 파일. 절대 올리지 않는다
 .env
+.web_secret
+
+# 서버에서 웹을 켤 때 생기는 것 (deploy/start.sh)
+web.log
+web.pid
+.server_mode
+.models/
 
 # 파이썬
 __pycache__/

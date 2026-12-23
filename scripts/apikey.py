@@ -15,19 +15,24 @@ NAME = "LECTURE_L10N_API_KEY"
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 
 
-def api_key():
-    """키를 돌려준다. 앞뒤 공백, 줄바꿈, 따옴표는 떼어 낸다. 없으면 빈 문자열."""
+def read_setting(name):
+    """.env에서 이름 하나의 값을 읽는다. 앞뒤 공백, 줄바꿈, 따옴표는 떼어 낸다. 없으면 빈 문자열."""
     if ENV_FILE.exists():
         raw = ENV_FILE.read_bytes()
         # 메모장에서 "유니코드"로 저장한 파일도 읽을 수 있게 한다
         text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig", errors="replace")
         for line in text.splitlines():
-            name, _, value = line.partition("=")
-            if name.strip() == NAME:
+            key, _, value = line.partition("=")
+            if key.strip() == name:
                 value = value.strip().strip("\"'").strip()
                 if value:
                     return value
-    return (os.environ.get(NAME) or os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+    return ""
+
+
+def api_key():
+    """Claude API 키를 돌려준다. 없으면 빈 문자열."""
+    return read_setting(NAME) or (os.environ.get(NAME) or os.environ.get("ANTHROPIC_API_KEY") or "").strip()
 
 
 def require_key():

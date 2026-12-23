@@ -7,6 +7,7 @@ const view = document.getElementById("view");
 const foot = document.getElementById("foot");
 let timer = null;   // 다음에 다시 읽기로 한 예약
 let token = 0;      // 화면이 바뀔 때마다 올라간다. 늦게 온 응답이 다른 화면을 덮지 않게 한다
+let admin = true;   // 올리기와 실행을 할 수 있는지. 보기 비밀번호로 들어왔으면 false (막는 것은 서버가 한다)
 
 const STATE = { need_input: "입력 필요", blocked: "점검 필요", ready: "실행 전", queued: "대기 중", running: "실행 중",
                 done: "완료", failed: "실패", stopped: "멈춤", error: "오류" };
@@ -51,6 +52,7 @@ async function api(method, path, body) {
     opt.body = JSON.stringify(body);
   }
   const res = await fetch("/api" + path, opt);
+  if (res.status === 401) location.reload();   // 로그인이 풀렸다. 같은 주소가 로그인 화면을 준다
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || `요청이 실패했습니다 (${res.status})`), { data });
   return data;
@@ -186,7 +188,7 @@ function markOpen(step) {
 function showList() {
   const my = token;
   view.innerHTML = `
-    <div class="head"><h1>차시</h1><a class="btn primary" href="#/new">새 차시 만들기</a></div>
+    <div class="head"><h1>차시</h1><a class="btn primary" href="#/new" data-admin>새 차시 만들기</a></div>
     <div id="demo"></div>
     <div id="list" class="card rows"><p class="muted pad">불러오는 중입니다.</p></div>`;
   const tick = async () => {
@@ -202,9 +204,9 @@ function showList() {
 
 function drawList(data) {
   setHTML($("#demo"), data.demo ? `<div class="notice info">시험 모드입니다. 실제 단계 대신 몇 초짜리 가짜 단계가 돌고, 결과 파일은 올린 파일의 사본입니다.</div>` : "");
-  foot.textContent = `차시 폴더: ${data.folder}`;
+  foot.textContent = data.folder ? `차시 폴더: ${data.folder}` : "";
   if (!data.lessons.length) {
-    setHTML($("#list"), `<p class="muted pad">아직 차시가 없습니다. 강의 영상과 한국어 강의자료를 올려 새 차시를 만듭니다.</p>`);
+    setHTML($("#list"), `<p class="muted pad">${admin ? "아직 차시가 없습니다. 강의 영상과 한국어 강의자료를 올려 새 차시를 만듭니다." : "아직 볼 수 있는 차시가 없습니다."}</p>`);
     return;
   }
   setHTML($("#list"), data.lessons.map((l) => {
@@ -308,7 +310,7 @@ function showLesson(name) {
       <p id="meta" class="meta"></p>
     </div>
     <div class="cols">
-      <section id="inputs" class="card"></section>
+      <section id="inputs" class="card" data-admin></section>
       <section id="outputs" class="card"></section>
     </div>
     <section class="card">
@@ -396,7 +398,7 @@ function drawLesson(name, d, local) {
   else if (d.run && d.run.finished) meta.push(`마지막 실행 ${d.run.finished.replace("T", " ")} 종료, ${clock(d.run.seconds)} 걸림`);
   // 구역마다 따로 그린다. 2초마다 바뀌는 것(걸린 시간)과 단추를 한 구역에 두면, 누르는 사이에 단추가 새로 그려져 누른 것이 사라진다
   setHTML($("#title"), `<h1>${esc(name)} ${badge(d.state)}</h1><p class="msg">${esc(d.message)}</p>`);
-  setHTML($("#actions"), buttons);
+  setHTML($("#actions"), admin ? buttons : "");
   setHTML($("#error"), local.error ? `<div class="notice bad">${esc(local.error)}</div>` : "");
   // 진행: 막대는 같은 요소의 폭만 바꿔서, 단계가 끝날 때마다 부드럽게 차오르게 한다
   setHTML($("#count"), `<b>${d.done}</b> / ${d.total} 단계 완료`);
@@ -495,10 +497,24 @@ function route() {
     const on = a.getAttribute("href") === (path === "new" ? "#/new" : "#/");
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
-  if (path === "new") showNew();
+  if (path === "new" && admin) showNew();
   else if (lesson) showLesson(lesson[1]);
   else showList();
 }
 
-window.addEventListener("hashchange", route);
-route();
+async function start() {
+  let me = { role: "admin", login: false };
+  try { me = await api("GET", "/me"); } catch { /* 서버에 닿지 않으면 아래 화면이 그 사실을 보여 준다 */ }
+  admin = me.role === "admin";
+  document.body.classList.toggle("viewer", !admin);
+  const out = $("#logout");
+  out.hidden = !me.login;
+  out.addEventListener("click", async () => {
+    await api("POST", "/logout").catch(() => {});
+    location.reload();
+  });
+  window.addEventListener("hashchange", route);
+  route();
+}
+
+start();

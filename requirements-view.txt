@@ -1,0 +1,6 @@
+# 결과를 보여 주기만 하는 서버에 필요한 것 (강의 처리는 하지 않는다). 처리까지 하려면 requirements.txt
+flask
+cheroot
+numpy
+pillow
+opencv-python-headless
