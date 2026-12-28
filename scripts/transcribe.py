@@ -97,17 +97,21 @@ def find_gpu():
 
 
 def load_model(model_name, device):
-    """음성 인식 모델을 불러온다. device가 auto이면 그래픽카드로 해 보고, 안 되면 CPU로 한다."""
-    if device == "auto":
+    """음성 인식 모델을 불러온다. device가 auto이면 그래픽카드로 해 보고, 안 되면 CPU로 한다. cuda이면 안 될 때 이유를 알리고 멈춘다."""
+    if device != "cpu":
         why = find_gpu()
         if not why:
             try:
-                return load_model(model_name, "cuda")
+                return open_model(model_name, "cuda")
             except RuntimeError as e:   # 다른 프로그램이 그래픽카드 메모리를 많이 쓰고 있을 때 등
                 why = str(e)
+        if device == "cuda":
+            raise RuntimeError(f"그래픽카드를 쓰지 못합니다: {why}")
         print(f"그래픽카드를 쓰지 못해 CPU로 합니다: {why}", flush=True)
-        device = "cpu"
+    return open_model(model_name, "cpu")
 
+
+def open_model(model_name, device):
     from faster_whisper import WhisperModel
 
     n = os.cpu_count() or 4

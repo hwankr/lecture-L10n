@@ -38,7 +38,7 @@ import numpy as np
 import translate_subs as ts            # 같은 scripts 폴더. 슬라이드·용어를 요청문에 넣는 부분을 함께 쓴다
 from apikey import require_key
 from dub import GAP, SR, TOLERANCE, Voice, level, speed_for
-from transcribe import extract_audio, load_wav, read_terms
+from transcribe import extract_audio, find_gpu, load_wav, read_terms
 
 RATE = 16000        # 전사에 넣는 소리의 표본화 주파수
 WIN = 512           # 말소리 감지기가 한 번에 보는 표본 수 (0.032초)
@@ -153,6 +153,8 @@ class Whisper:
         self.audio = audio
         self.hot = read_terms(args.terms) if Path(args.terms).exists() else None
         self.beam = args.beam
+        if args.device == "cuda" and (why := find_gpu()):   # pip으로 설치한 cuBLAS, cuDNN도 여기서 찾아 둔다
+            raise SystemExit(f"그래픽카드를 쓰지 못합니다: {why}")
         self.model = WhisperModel(args.stt_model, device=args.device,
                                   compute_type="float16" if args.device == "cuda" else "int8", cpu_threads=args.stt_threads)
         self(args.start, args.start + 3)   # 첫 실행은 준비 때문에 느리다. 시작 전에 한 번 돌려 둔다

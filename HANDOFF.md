@@ -144,11 +144,16 @@ requirements.txt에 flask를 추가했다.
   API 단계와 전사는 결과를 미리 넣어 건너뛰었고, dub는 합성된 음성 대신 삐 소리를 넣어 두고 돌렸다.
 - 처리 중에 웹만 껐다 켜도 처리는 끝까지 간다.
 
+확인한 것 (윈도우, 2026-12-28에 main에 합치면서):
+
+- `web\pack.py`로 `w01-1-live`와 `w01-1-web`을 묶어 빈 폴더에 풀고 로그인을 쓰는 웹으로 열었다. 보기 비밀번호로는 결과만 보이고 새 차시, 실행, 멈추기, 로그가 막힌다. 관리 비밀번호로는 새 차시를 만들 수 있다. cheroot 대신 Flask에 딸린 서버로 확인했다.
+- `--device cuda`와 `L10N_WHISPER_DEVICE=cuda`로 하는 전사. pip으로 설치한 cuBLAS와 cuDNN을 찾지 못해 멈추던 것을 고쳤다 (`transcribe.py`, `live_speech.py`, `live_captions.py`).
+
 확인하지 못한 것:
 
 - 런유어AI 서버에서의 실행. 접속 주소가 HTTPS인지, 큰 파일을 올릴 때 제한이 있는지, 저장소의 속도.
-- 그래픽카드로 하는 전사. `start.sh`가 그래픽카드와 라이브러리를 확인해 환경변수 `L10N_WHISPER_DEVICE=cuda`를 주고, 안 되면 CPU로 돈다.
-- 윈도우에서의 `--login`, `web\pack.py`, 터널.
+- 서버의 그래픽카드로 하는 전사. `start.sh`가 그래픽카드와 라이브러리를 확인해 환경변수 `L10N_WHISPER_DEVICE=cuda`를 주고, 안 되면 CPU로 돈다.
+- 윈도우에서 `--login`이 cheroot로 도는 것, 터널.
 
 ## 완성 시간 줄이기 (2026-12-27 추가)
 
