@@ -8,6 +8,8 @@
 필요한 것: lecture01.mp4, ffmpeg, faster-whisper (pip install faster-whisper)
            terms_ko.txt는 없어도 된다. 한 줄에 용어 하나씩 적으면 그 표기대로 받아쓸 가능성이 높아진다.
            처음 실행할 때 음성 인식 모델을 내려받는다 (large-v3-turbo 약 1.6GB).
+           NVIDIA 그래픽카드가 있고 pip install nvidia-cublas-cu12 nvidia-cudnn-cu12 를 해 두면 그래픽카드로 한다 (47분 강의: CPU 8분 → 1분).
+           없거나 메모리가 모자라면 CPU로 한다.
 결과: subs\\ko.json        구간별 문장과 단어별 시각 (번역, 더빙, 필기 대응에 사용)
       subs\\ko.srt         한국어 자막 (영상에 띄워 시간이 맞는지 확인하는 용도)
       work\\audio_16k.wav  영상에서 뽑은 음성
@@ -72,32 +74,77 @@ def read_terms(path):
     return ", ".join(t.strip() for t in lines if t.strip())
 
 
-def transcribe(wav, model_name, device, hotwords, offset, total):
+def find_gpu():
+    """그래픽카드로 할 수 있는지 본다. 할 수 있으면 필요한 파일(cuBLAS, cuDNN)을 모델이 찾을 수 있게 해 둔다. 할 수 없으면 이유를 돌려준다."""
+    import ctypes
+    import importlib.util
+    import ctranslate2
+    if ctranslate2.get_cuda_device_count() == 0:
+        return "NVIDIA 그래픽카드가 없음"
+    windows = os.name == "nt"
+    spec = importlib.util.find_spec("nvidia")   # pip으로 설치하면 site-packages\\nvidia 아래에 들어간다
+    folders = [d for root in (spec.submodule_search_locations if spec else []) for d in Path(root).glob("*/bin" if windows else "*/lib")]
+    if windows:
+        os.environ["PATH"] = os.pathsep.join([str(d) for d in folders] + [os.environ["PATH"]])
+        folders += [Path(d) for d in os.environ["PATH"].split(os.pathsep) if d]   # 윈도우에서는 PATH에 있는 것도 직접 찾아야 한다
+    for name in ("cublas64_12.dll", "cudnn64_9.dll") if windows else ("libcublas.so.12", "libcudnn.so.9"):
+        path = next((d / name for d in folders if (d / name).exists()), name)
+        try:
+            ctypes.CDLL(str(path)) if windows else ctypes.CDLL(str(path), mode=ctypes.RTLD_GLOBAL)
+        except OSError:
+            return f"{name} 없음 (pip install nvidia-cublas-cu12 nvidia-cudnn-cu12)"
+    return ""
+
+
+def load_model(model_name, device):
+    """음성 인식 모델을 불러온다. device가 auto이면 그래픽카드로 해 보고, 안 되면 CPU로 한다."""
+    if device == "auto":
+        why = find_gpu()
+        if not why:
+            try:
+                return load_model(model_name, "cuda")
+            except RuntimeError as e:   # 다른 프로그램이 그래픽카드 메모리를 많이 쓰고 있을 때 등
+                why = str(e)
+        print(f"그래픽카드를 쓰지 못해 CPU로 합니다: {why}", flush=True)
+        device = "cpu"
+
     from faster_whisper import WhisperModel
 
     n = os.cpu_count() or 4
-    print(f"모델 불러오는 중: {model_name} ({device})")
-    model = WhisperModel(
+    print(f"모델 불러오는 중: {model_name} ({device})", flush=True)
+    return WhisperModel(
         model_name, device=device,
         compute_type="float16" if device == "cuda" else "int8",
         cpu_threads=min(n, max(4, n // 2)))
 
+
+def recognize(model, audio, hotwords, offset):
+    """소리를 글로 옮겨, 알아들은 구간부터 하나씩 돌려준다. offset은 이 소리가 시작하는 시각(초)."""
     # condition_on_previous_text=False: 앞 구간에서 틀린 말이 뒤 구간으로 번지거나 같은 말을 되풀이하는 것을 막는다.
     # hotwords: 용어 힌트. 30초 단위로 끊어 인식할 때마다 매번 함께 넣어 준다.
     found, _ = model.transcribe(
-        load_wav(wav), language="ko", beam_size=5, word_timestamps=True,
+        audio, language="ko", beam_size=5, word_timestamps=True,
         vad_filter=True, condition_on_previous_text=False, hotwords=hotwords)
-
-    segments = []
     for s in found:   # 인식이 끝난 구간부터 하나씩 넘어온다
         words = [
             {"start": round(w.start + offset, 2), "end": round(w.end + offset, 2),
              "word": w.word, "prob": round(w.probability, 3)}
             for w in (s.words or [])]
-        seg = {"id": len(segments) + 1, "start": round(s.start + offset, 2), "end": round(s.end + offset, 2),
-               "text": s.text.strip(), "words": words}
-        segments.append(seg)
-        print(f"[{clock(seg['end'])} / {clock(total)}] {seg['text']}", flush=True)
+        yield {"start": round(s.start + offset, 2), "end": round(s.end + offset, 2), "text": s.text.strip(), "words": words}
+
+
+def transcribe(wav, model_name, device, hotwords, offset, total):
+    segments = []
+    try:
+        for seg in recognize(load_model(model_name, device), load_wav(wav), hotwords, offset):
+            seg = {"id": len(segments) + 1, **seg}
+            segments.append(seg)
+            print(f"[{clock(seg['end'])} / {clock(total)}] {seg['text']}", flush=True)
+    except RuntimeError as e:   # 전사하는 도중에 그래픽카드 메모리가 모자라게 된 경우
+        if device != "auto":
+            raise
+        print(f"그래픽카드로 하다가 멈춰 CPU로 처음부터 다시 합니다: {e}", flush=True)
+        return transcribe(wav, model_name, "cpu", hotwords, offset, total)
     return segments
 
 
@@ -163,7 +210,7 @@ def main():
     ap.add_argument("--start", type=float, default=0, help="처리할 구간 시작(초)")
     ap.add_argument("--end", type=float, default=None, help="처리할 구간 끝(초). 빼면 영상 끝까지")
     ap.add_argument("--model", default="large-v3-turbo", help="large-v3-turbo(빠름) 또는 large-v3(느림)")
-    ap.add_argument("--device", default="cpu", choices=["cpu", "cuda"], help="cuda는 NVIDIA 그래픽카드와 CUDA 설치가 필요")
+    ap.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"], help="auto(기본): NVIDIA 그래픽카드(cuda)를 쓸 수 있으면 쓰고, 아니면 cpu")
     ap.add_argument("--terms", default=None, help="용어 힌트 파일 (한 줄에 용어 하나)")
     ap.add_argument("--out", default="subs/ko", help="결과 파일 이름 (확장자 제외)")
     args = ap.parse_args()

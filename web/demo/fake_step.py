@@ -6,7 +6,7 @@
 영상 결과는 올린 강의 영상의 사본, 영문 강의자료는 올린 강의자료의 사본, 그림은 회색 한 장이다. 나머지는 내용 없는 파일이다.
 
 환경변수 (웹 서버를 켤 때 주면 여기까지 전해진다):
-    L10N_DEMO_SEC     단계 하나에 걸리는 시간(초). 기본 2. 긴 단계(screen, transcribe, dub, move)는 그 3배
+    L10N_DEMO_SEC     단계 하나에 걸리는 시간(초). 기본 2. 긴 단계(transcribe, dub, ink, move, screen)는 그 3배
     L10N_DEMO_FAIL    이 이름의 단계를 중간에 실패시킨다 (실패 화면과 다시 실행을 보려고)
 """
 import json
@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"
 import run_all   # noqa: E402  (진짜 run_all.py. 단계가 만드는 것의 목록을 여기서 읽는다)
 
 VIDEO = "lecture01.mp4"
-LONG = {"screen", "transcribe", "dub", "move"}
+LONG = {"transcribe", "dub", "ink", "move", "screen"}
 PAGES = ["page_01", "page_02"]
 
 
@@ -56,7 +56,7 @@ def make(rel):
 
 def main():
     name = sys.argv[1]
-    step = next(s for s in run_all.steps_for(VIDEO, False) if s["name"] == name)
+    step = next(s for s in run_all.steps_for(VIDEO, False, extra=True) if s["name"] == name)
     sec = float(os.environ.get("L10N_DEMO_SEC", "2")) * (3 if name in LONG else 1)
     ticks = max(1, round(sec / 0.5))
     for i in range(ticks):

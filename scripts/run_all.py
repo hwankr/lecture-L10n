@@ -1,13 +1,16 @@
 """
-전체 실행: 한국어 강의자료와 강의 영상에서 영문 강의자료와 합본 영상까지, 미팅마다 따로 만든 단계를 순서대로 돌린다.
+전체 실행: 한국어 강의자료와 강의 영상에서 영문 강의자료와 합본 영상까지, 미팅마다 따로 만든 단계를 이어서 돌린다.
+서로 기다릴 필요가 없는 단계는 동시에 돌린다 (예: 전사를 하는 동안 화면 번역과 필기 추적을 한다).
 
 사용법 (차시 폴더에서):
     python ..\\..\\scripts\\run_all.py --list             단계와 지금 상태만 본다 (아무것도 실행하지 않음)
     python ..\\..\\scripts\\run_all.py --dry-run          실행할 명령만 출력
     python ..\\..\\scripts\\run_all.py                    결과가 없는 단계와, 그 결과를 쓰는 뒤 단계를 실행
     python ..\\..\\scripts\\run_all.py --from render      render부터 끝까지 다시 실행 (앞 단계 입력을 고쳤을 때)
-    python ..\\..\\scripts\\run_all.py --to screen        screen까지만
+    python ..\\..\\scripts\\run_all.py --to render        render까지만
     python ..\\..\\scripts\\run_all.py --only ink move    고른 단계만 다시 실행
+    python ..\\..\\scripts\\run_all.py --extra            필기를 옮기지 않은 예전 형태의 영상까지 만든다 (screen, subs, dub_video 단계)
+    python ..\\..\\scripts\\run_all.py --jobs 1           한 번에 한 단계씩 차례로 실행
     python scripts\\run_all.py --lesson lessons\\w01-2     다른 폴더에서 실행할 때
 
 차시 폴더에 넣는 것 (입력):
@@ -24,6 +27,8 @@
     out\\out_en_ink_dub.mp4      영문 화면 + 옮긴 필기 + 영어 자막 + 영어 음성
     out\\out_en_ink_dub_bg.mp4   위와 같고, 원래 강의 소리를 작게 깐 것
     out\\out_en_ink_subs.mp4     영문 화면 + 옮긴 필기 + 영어 자막, 소리는 원래 강의
+  --extra를 주면 필기가 원래 자리에 있는 영상도 만든다. 위의 결과를 만드는 데는 쓰지 않는다 (47분 강의에서 13분쯤 더 걸린다):
+    runs\\rt_prepared\\out.mp4, out\\out_en_subs.mp4, out\\out_en_dub.mp4, out\\out_en_dub_bg.mp4
 
 실행 규칙:
     - 결과가 이미 있는 단계는 건너뛴다. 어떤 단계의 결과가 바뀌면 그 결과를 쓰는 뒤 단계도 다시 실행한다.
@@ -32,7 +37,7 @@
       처음부터 다시 받으려면 --redo-api를 붙인다. (사람이 고친 screen_spec.json, align_spec.json도 다시 만들어지니 주의)
     - 영문 강의자료(slides_en.pptx)와 ko\\ 폴더의 그림은 이미 있으면 --from, --force로도 다시 만들지 않는다.
       사람이 고친 번역과 손으로 내보낸 그림을 덮어쓰지 않기 위해서다. 다시 만들려면 --only pptx (그림은 폴더를 비운 뒤 --only slides).
-    - 한 단계가 실패하면 거기서 멈춘다. 고친 뒤 같은 명령을 다시 실행하면 그 단계부터 이어서 한다.
+    - 한 단계가 실패하면 새 단계를 시작하지 않고, 이미 돌던 단계가 끝나면 멈춘다. 고친 뒤 같은 명령을 다시 실행하면 그 단계부터 이어서 한다.
 
 진행 상태: work\\run_all\\status.json (단계마다 상태, 걸린 시간, 명령). 단계별 출력은 work\\run_all\\NN_이름.log
 """
@@ -41,9 +46,11 @@ import hashlib
 import importlib.util
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -54,13 +61,17 @@ sys.path.insert(0, str(SCRIPTS))
 DELAY = "4"      # move_ink: 학생 화면을 늦춰 내보내는 시간(초). 4차 미팅에서 정한 값
 BG = "0.15"      # dub: 원래 강의 소리를 깔아 두는 크기. 4차 미팅에서 쓴 값
 PPTX = "slides_ko.pptx"
+EXTRA = ("screen", "subs", "dub_video")   # 필기를 옮기지 않은 예전 형태의 영상을 만드는 단계. --extra를 주거나 이름을 골랐을 때만 한다
 
 
-def steps_for(video, has_terms):
+def steps_for(video, has_terms, extra=False):
     """단계 목록. needs는 이 단계가 읽는 것, makes는 만드는 것 (폴더는 끝에 /).
+    needs를 만드는 단계가 끝나야 시작한다. after: 결과가 바뀌어도 다시 할 필요는 없지만, 함께 돌 때는 끝나기를 기다릴 단계.
+    spare: 다른 단계가 쓰고 남는 코어로 돈다. 나눠서 언제든 할 수 있는 큰 계산을, 순서가 정해진 단계들 사이의 빈 시간에 채워 넣는다.
+    also: 함께 만드는 것. 결과가 바뀌었는지는 이것까지 보지만, 없어도 끝난 단계로 친다 (예전 차시에는 없는 것도 있다).
     optional: 이 입력이 없으면 단계를 하지 않는다. api: Claude API를 쓴다. keep: 결과가 있으면 --from/--force로도 다시 하지 않는다."""
     v = video
-    return [
+    steps = [
         dict(name="pptx", title="강의자료를 영어로 번역하고 레이아웃 보정",
              script="translate_slides.py", args=[],
              needs=[PPTX], makes=["slides_en.pptx"], api=True, optional=PPTX, keep=True, modules=["lxml"]),
@@ -83,46 +94,55 @@ def steps_for(video, has_terms):
         dict(name="render", title="번역을 원본 줄 자리에 써넣은 영문 화면 만들기",
              script="screen/render_en.py", args=["pages", "work/lines", "screen_spec.json", "prepared_en"],
              needs=["pages/", "work/lines/", "screen_spec.json"], makes=["prepared_en/", "pages_ko/"]),
-        dict(name="screen", title="영상의 슬라이드 화면을 영문 화면으로 교체",
-             script="realtime_sim.py", args=["--video", v, "--translator", "prepared"],
-             needs=[v, "pages_ko/", "prepared_en/"], makes=["runs/rt_prepared/out.mp4"], tools=["ffmpeg"]),
         dict(name="transcribe", title="말소리를 한국어 글로 옮기기 (전사)",
              script="transcribe.py", args=["--video", v] + (["--terms", "terms_ko.txt"] if has_terms else []),
              needs=[v], makes=["subs/ko.json", "subs/ko.srt"], tools=["ffmpeg"], modules=["faster_whisper"]),
         dict(name="translate", title="전사 결과를 영어로 번역해 영어 자막 만들기",
-             script="translate_subs.py", args=[],
-             needs=["subs/ko.json"], makes=["subs/en.json", "subs/en.srt"], api=True, modules=["anthropic"]),
-        dict(name="subs", title="영문 화면 영상에 영어 자막 입히기",
-             script="burn_subs.py", args=["--subs", "subs/en.srt", "--video", "runs/rt_prepared/out.mp4", "--out", "out/out_en_subs.mp4"],
-             needs=["subs/en.srt", "runs/rt_prepared/out.mp4"], makes=["out/out_en_subs.mp4"], tools=["ffmpeg"]),
+             script="translate_subs.py", args=[],   # 화면 번역 사양과 페이지 시간표가 있으면 그 순간의 슬라이드 내용을 함께 보낸다
+             needs=["subs/ko.json"], after=["spec", "timeline"], makes=["subs/en.json", "subs/en.srt"], api=True, modules=["anthropic"]),
         dict(name="say", title="자막 문장을 소리 내어 읽을 문장으로 바꾸기",
              script="speech_text.py", args=[],
              needs=["subs/en.json"], makes=["dub/say.json"], api=True, modules=["anthropic"]),
-        dict(name="dub", title="영어 음성을 합성해 입히기",
-             script="dub.py", args=["--video", "out/out_en_subs.mp4", "--out", "out/out_en_dub.mp4"],
-             needs=["subs/en.json", "dub/say.json", "out/out_en_subs.mp4"], makes=["out/out_en_dub.mp4"],
+        dict(name="dub", title="영어 음성 합성하기 (원래 강의 소리를 작게 깐 것도)",
+             script="dub.py", args=["--video", v, "--sound-only", "--bg", BG],
+             needs=[v, "subs/en.json", "dub/say.json"], makes=["dub/report.csv"], also=["dub/en.wav"], spare=True,
              tools=["ffmpeg"], modules=["kokoro_onnx", "soundfile"]),
-        dict(name="dub_bg", title="영어 음성 + 작게 깐 원래 강의 소리",
-             script="dub.py", args=["--video", "out/out_en_subs.mp4", "--out", "out/out_en_dub_bg.mp4", "--bg", BG],
-             needs=["subs/en.json", "dub/say.json", "out/out_en_subs.mp4", "out/out_en_dub.mp4"], makes=["out/out_en_dub_bg.mp4"],
-             tools=["ffmpeg"], modules=["kokoro_onnx", "soundfile"]),
-        dict(name="ink", title="필기를 획 단위로 떼어 표 만들기",
-             script="ink_events.py", args=["--video", v],
-             needs=[v, "pages_ko/", "prepared_en/", "work/lines/"], makes=["ink/events.json", "ink/events.csv"]),
+        dict(name="ink", title="필기를 획 단위로 떼어 내기",
+             script="ink_events.py", args=["--video", v, "--no-speech"],
+             needs=[v, "pages_ko/", "prepared_en/", "work/lines/"], makes=["ink/events.json"]),
+        dict(name="ink_table", title="획마다 그때의 말을 붙여 표 만들기",
+             script="ink_events.py", args=["--table-only"],
+             needs=["ink/events.json", "subs/ko.json", "subs/en.json"], makes=["ink/events.csv"]),
         dict(name="pairs", title="한국어 구와 영어 구 짝 목록 만들기",
              script="screen/make_pairs.py", args=[],
              needs=["pages/", "work/lines/", "screen_spec.json"], makes=["align_spec.json"], api=True, modules=["anthropic"]),
         dict(name="align", title="짝마다 양쪽 화면에서의 위치 기록 (대응표)",
-             script="screen/align_phrases.py", args=[],
-             needs=["pages/", "work/lines/", "screen_spec.json", "align_spec.json"], makes=["align/"]),
+             script="screen/align_phrases.py", args=[],   # 필기 목록(ink)이 있으면 획마다 어느 구를 가리키는지도 적는다
+             needs=["pages/", "work/lines/", "screen_spec.json", "align_spec.json"], after=["ink"], makes=["align/"]),
         dict(name="move", title="필기를 영어 구 자리로 옮겨 그리기",
              script="move_ink.py", args=["--video", v, "--delay", DELAY],
              needs=[v, "pages_ko/", "prepared_en/", "ink/events.json", "align/"], makes=["out/out_en_ink.mp4"], tools=["ffmpeg"]),
-        dict(name="merge", title="합본: 필기 영상에 영어 자막과 영어 음성 입히기",
-             script="merge_all.py", args=[],
-             needs=["out/out_en_ink.mp4", "subs/en.srt", "out/out_en_dub.mp4", "out/out_en_dub_bg.mp4"],
-             makes=["out/out_en_ink_subs.mp4", "out/out_en_ink_dub.mp4", "out/out_en_ink_dub_bg.mp4"], tools=["ffmpeg"]),
+        dict(name="ink_subs", title="필기를 옮긴 영상에 영어 자막 입히기",
+             script="burn_subs.py", args=["--subs", "subs/en.srt", "--video", "out/out_en_ink.mp4", "--out", "out/out_en_ink_subs.mp4"],
+             needs=["subs/en.srt", "out/out_en_ink.mp4"], makes=["out/out_en_ink_subs.mp4"], tools=["ffmpeg"]),
+        dict(name="merge", title="합본: 필기와 자막이 들어간 영상에 영어 음성 입히기",
+             script="merge_all.py", args=["--with-subs", "out/out_en_ink_subs.mp4"],
+             needs=["out/out_en_ink_subs.mp4", "dub/report.csv"],
+             makes=["out/out_en_ink_dub.mp4", "out/out_en_ink_dub_bg.mp4"], tools=["ffmpeg"]),
     ]
+    if extra:
+        steps += [
+            dict(name="screen", title="영상의 슬라이드 화면을 영문 화면으로 교체 (필기는 원래 자리)",
+                 script="realtime_sim.py", args=["--video", v, "--translator", "prepared"],
+                 needs=[v, "pages_ko/", "prepared_en/"], makes=["runs/rt_prepared/out.mp4"], tools=["ffmpeg"]),
+            dict(name="subs", title="영문 화면 영상에 영어 자막 입히기 (필기는 원래 자리)",
+                 script="burn_subs.py", args=["--subs", "subs/en.srt", "--video", "runs/rt_prepared/out.mp4", "--out", "out/out_en_subs.mp4"],
+                 needs=["subs/en.srt", "runs/rt_prepared/out.mp4"], makes=["out/out_en_subs.mp4"], tools=["ffmpeg"]),
+            dict(name="dub_video", title="영문 화면 영상에 영어 음성 입히기 (필기는 원래 자리)",
+                 script="merge_all.py", args=["--with-subs", "out/out_en_subs.mp4", "--dub", "dub/en.m4a", "--dub-bg", "dub/en_bg.m4a", "--name", "out_en"],
+                 needs=["out/out_en_subs.mp4", "dub/report.csv"], makes=["out/out_en_dub.mp4", "out/out_en_dub_bg.mp4"], tools=["ffmpeg"]),
+        ]
+    return steps
 
 
 FINAL = ["slides_en.pptx", "out/out_en_ink_dub.mp4", "out/out_en_ink_dub_bg.mp4", "out/out_en_ink_subs.mp4"]
@@ -261,7 +281,7 @@ def file_mark(p):
 def outputs_mark(lesson, st):
     """이 단계가 만든 것 전체의 표시. 실행 전후로 비교해 결과가 실제로 바뀌었는지 본다."""
     mark = {}
-    for rel in st["makes"]:
+    for rel in st["makes"] + st.get("also", []):
         p = lesson / rel
         if rel.endswith("/"):
             for q in sorted(p.rglob("*")) if p.is_dir() else []:
@@ -279,6 +299,11 @@ def depends(a, b):
             if n == m or (m.endswith("/") and n.startswith(m)) or (n.endswith("/") and m.startswith(n)):
                 return True
     return False
+
+
+def waits_for(a, b):
+    """단계 a를 시작하려면 단계 b가 끝나야 하는지."""
+    return b["name"] in a.get("after", ()) or depends(a, b)
 
 
 # ---------- 실행 계획 ----------
@@ -389,6 +414,10 @@ def now():
     return datetime.now().isoformat(timespec="seconds")
 
 
+def seconds_since(start):
+    return round((datetime.now() - datetime.fromisoformat(start)).total_seconds(), 1)
+
+
 class Status:
     """work/run_all/status.json에 진행 상태를 적는다. (웹 화면이나 다른 프로그램이 읽을 수 있게)"""
 
@@ -432,19 +461,115 @@ class Status:
         os.replace(tmp, self.path)
 
 
-def run_step(lesson, st, cmd, log_path):
-    """한 단계를 실행한다. 출력은 화면과 로그 파일에 함께 남긴다."""
+def run_step(lesson, st, cmd, log_path, procs):
+    """한 단계를 실행한다. 출력은 화면과 로그 파일에 함께 남긴다. 도는 동안 procs에 프로세스를 넣어 둔다 (멈출 때 끄려고)."""
     env = dict(os.environ, PYTHONIOENCODING="utf-8")   # 단계의 출력을 UTF-8로 받는다 (파일을 읽고 쓰는 방식은 그대로)
     for d in st.get("mkdirs", []):
         (lesson / d).mkdir(parents=True, exist_ok=True)
+    # 여러 단계가 코어를 모두 쓰므로, 그동안 컴퓨터로 다른 일을 해도 느려지지 않게 우선순위를 낮춘다
+    low = {}
+    if os.name == "nt":
+        low["creationflags"] = subprocess.IDLE_PRIORITY_CLASS if st.get("spare") else subprocess.BELOW_NORMAL_PRIORITY_CLASS
     with open(log_path, "w", encoding="utf-8") as log:
         log.write("$ " + show(cmd, lesson) + "\n")
         proc = subprocess.Popen(cmd, cwd=str(lesson), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding="utf-8", errors="replace", bufsize=1)
+                                text=True, encoding="utf-8", errors="replace", bufsize=1, **low)
+        procs[st["name"]] = proc
         for line in proc.stdout:
             log.write(line); log.flush()
-            print("    " + line.rstrip("\n"), flush=True)
-        return proc.wait()
+            print(f"    {st['name']:<10} | " + line.rstrip("\n") + "\n", end="", flush=True)   # 줄바꿈까지 한 번에 써서 다른 단계의 줄과 섞이지 않게 한다
+        code = proc.wait()
+    procs.pop(st["name"], None)
+    return code
+
+
+def stop_all(procs):
+    """돌고 있는 단계를 그 아래에서 도는 프로세스(ffmpeg 등)까지 모두 끈다."""
+    for proc in list(procs.values()):
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            proc.terminate()
+
+
+def run_todo(lesson, steps, todo, args, status):
+    """todo의 단계를 실행한다. 필요한 앞 단계가 모두 끝난 단계는 기다리지 않고 바로 시작해 여러 단계가 동시에 돈다.
+    돌려주는 값: 실패한 단계들"""
+    changed, failed = set(), []      # 이번 실행에서 결과가 실제로 바뀐 단계, 실패한 단계
+    waiting, running = list(todo), []
+    procs, finished = {}, queue.Queue()
+    count = 0
+
+    def work(st, cmd, log_path):
+        """따로 도는 스레드에서 한 단계를 끝까지 실행하고 결과를 finished에 넣는다."""
+        t0 = time.time()
+        try:
+            before = outputs_mark(lesson, st)
+            code = run_step(lesson, st, cmd, log_path, procs)
+            finished.put((st, code, time.time() - t0, outputs_mark(lesson, st) != before, log_path))
+        except Exception as e:   # noqa: BLE001  (실행 자체가 안 된 경우)
+            print(f"    {st['name']:<10} | 실행하지 못했습니다: {e}\n", end="", flush=True)
+            finished.put((st, -1, time.time() - t0, False, log_path))
+
+    try:
+        while waiting or running:
+            for st in list(waiting):
+                if failed or (args.jobs and len(running) >= args.jobs):
+                    break
+                if any(waits_for(st, b) for b in waiting + running if b is not st):
+                    continue
+                waiting.remove(st)
+                count += 1
+                rec = status.step(st["name"])
+                skip = ""
+                if st["kind"] == "upstream" and not any(u in changed for u in st["up"]) and step_done(lesson, st)[0]:
+                    skip = "앞 단계의 결과가 그대로임"
+                elif nothing_to_request(lesson, st, args):   # 앞 단계가 화면을 뽑은 뒤에야 알 수 있는 경우
+                    skip = "받을 페이지가 없음"
+                if skip:
+                    rec.update(state="done", reason=skip, command=None); status.save()
+                    print(f"\n[{count}/{len(todo)}] {st['name']}: 건너뜀 ({skip})", flush=True)
+                    break   # 이 단계를 기다리던 단계가 있을 수 있으므로 처음부터 다시 본다
+                cmd = command(st, args)
+                log_path = status.dir / f"{steps.index(st) + 1:02d}_{st['name']}.log"
+                rec.update(state="running", started=now(), log=str(log_path.relative_to(lesson)).replace("\\", "/"))
+                status.save()
+                print(f"\n[{count}/{len(todo)}] {st['name']}: {st['title']}\n    $ {show(cmd, lesson)}", flush=True)
+                running.append(st)
+                threading.Thread(target=work, args=(st, cmd, log_path), daemon=True).start()
+            if not running:
+                if failed:
+                    break
+                continue
+            try:
+                st, code, took, new, log_path = finished.get(timeout=0.5)   # 윈도우에서는 시간을 정하지 않고 기다리면 Ctrl+C가 듣지 않는다
+            except queue.Empty:
+                continue
+            running.remove(st)
+            rec = status.step(st["name"])
+            done, why = step_done(lesson, st)
+            ok = code == 0 and done
+            rec.update(state="done" if ok else "failed", finished=now(), seconds=round(took, 1), returncode=code)
+            if ok:
+                if new:
+                    changed.add(st["name"])
+                else:
+                    rec["reason"] = (rec["reason"] + " / " if rec["reason"] else "") + "결과가 전과 같음"
+                print(f"\n{st['name']} 끝: {clock(took)} 걸림" + ("" if new else " (결과가 전과 같음)"), flush=True)
+            else:
+                rec["reason"] = f"종료 코드 {code}" if code else f"끝났지만 결과가 없음: {why}"
+                failed.append(st)
+                print(f"\n{st['name']} 단계가 실패했습니다: {rec['reason']}\n로그: {log_path}"
+                      + (f"\n이미 돌고 있는 단계({', '.join(s['name'] for s in running)})가 끝나면 멈춥니다." if running else ""), flush=True)
+            status.save()
+    except KeyboardInterrupt:
+        stop_all(procs)
+        for st in running:
+            rec = status.step(st["name"])
+            rec.update(state="stopped", finished=now(), seconds=seconds_since(rec["started"]))
+        status.data.update(state="stopped", finished=now()); status.save()
+        raise
+    return failed
 
 
 def print_list(lesson, steps, todo):
@@ -467,7 +592,7 @@ def print_list(lesson, steps, todo):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="한국어 강의자료와 강의 영상에서 영문 강의자료와 합본 영상까지 모든 단계를 순서대로 실행한다.")
+    ap = argparse.ArgumentParser(description="한국어 강의자료와 강의 영상에서 영문 강의자료와 합본 영상까지 모든 단계를 실행한다.")
     ap.add_argument("--lesson", default=".", help="차시 폴더 (기본: 지금 폴더)")
     ap.add_argument("--video", default="lecture01.mp4", help="강의 영상 파일 이름")
     ap.add_argument("--list", action="store_true", help="단계와 지금 상태만 보여 주고 끝낸다")
@@ -477,6 +602,8 @@ def main():
     ap.add_argument("--only", nargs="+", default=None, metavar="단계", help="고른 단계만 다시 실행한다 (뒤 단계는 건드리지 않는다)")
     ap.add_argument("--force", action="store_true", help="모든 단계를 다시 실행한다")
     ap.add_argument("--redo-api", action="store_true", help="API를 쓰는 단계에서 이미 받은 결과도 다시 받는다")
+    ap.add_argument("--extra", action="store_true", help=f"필기를 옮기지 않은 예전 형태의 영상도 만든다 ({', '.join(EXTRA)} 단계)")
+    ap.add_argument("--jobs", type=int, default=0, metavar="N", help="동시에 돌릴 단계 수의 한도. 1이면 차례로 (기본: 한도 없음)")
     args = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):   # 윈도우 콘솔이 못 그리는 글자가 있어도 멈추지 않게
         try:
@@ -487,7 +614,8 @@ def main():
     lesson = Path(args.lesson).resolve()
     if not lesson.is_dir():
         raise SystemExit(f"차시 폴더가 없습니다: {lesson}")
-    steps = steps_for(args.video, (lesson / "terms_ko.txt").is_file())
+    named = [args.from_, args.to] + list(args.only or [])
+    steps = steps_for(args.video, (lesson / "terms_ko.txt").is_file(), args.extra or any(n in EXTRA for n in named))
     todo = plan(lesson, steps, args)
 
     print_list(lesson, steps, todo)
@@ -523,52 +651,19 @@ def main():
 
     status = Status(lesson, steps, todo, args)
     t_all = time.time()
-    changed = set()   # 이번 실행에서 결과가 실제로 바뀐 단계
-    for n, st in enumerate(todo, 1):
-        idx = steps.index(st) + 1
-        cmd = command(st, args)
-        log_path = status.dir / f"{idx:02d}_{st['name']}.log"
-        rec = status.step(st["name"])
-        skip = ""
-        if st["kind"] == "upstream" and not any(u in changed for u in st["up"]) and step_done(lesson, st)[0]:
-            skip = "앞 단계의 결과가 그대로임"
-        elif nothing_to_request(lesson, st, args):   # 앞 단계가 화면을 뽑은 뒤에야 알 수 있는 경우
-            skip = "받을 페이지가 없음"
-        if skip:
-            rec.update(state="done", reason=skip, command=None); status.save()
-            print(f"\n[{n}/{len(todo)}] {st['name']}: 건너뜀 ({skip})", flush=True)
-            continue
-        rec.update(state="running", started=now(), log=str(log_path.relative_to(lesson)).replace("\\", "/"))
-        status.save()
-        print(f"\n[{n}/{len(todo)}] {st['name']}: {st['title']}\n    $ {show(cmd, lesson)}", flush=True)
-        before = outputs_mark(lesson, st)
-        t0 = time.time()
-        try:
-            code = run_step(lesson, st, cmd, log_path)
-        except KeyboardInterrupt:
-            rec.update(state="stopped", finished=now(), seconds=round(time.time() - t0, 1))
-            status.data.update(state="stopped", finished=now()); status.save()
-            print("\n멈췄습니다. 같은 명령을 다시 실행하면 이 단계부터 이어서 합니다.")
-            return 130
-        took = time.time() - t0
-        done, why = step_done(lesson, st)
-        ok = code == 0 and done
-        rec.update(state="done" if ok else "failed", finished=now(), seconds=round(took, 1), returncode=code)
-        if not ok:
-            rec["reason"] = f"종료 코드 {code}" if code else f"끝났지만 결과가 없음: {why}"
-            status.data.update(state="failed", finished=now()); status.save()
-            print(f"\n{st['name']} 단계에서 멈췄습니다: {rec['reason']}\n로그: {log_path}\n고친 뒤 같은 명령을 다시 실행하면 이 단계부터 이어서 합니다.")
-            return 1
-        if outputs_mark(lesson, st) != before:
-            changed.add(st["name"])
-        else:
-            rec["reason"] = (rec["reason"] + " / " if rec["reason"] else "") + "결과가 전과 같음"
-        status.save()
-        print(f"    → {clock(took)} 걸림" + ("" if st["name"] in changed else " (결과가 전과 같음)"), flush=True)
+    try:
+        failed = run_todo(lesson, steps, todo, args, status)
+    except KeyboardInterrupt:
+        print("\n멈췄습니다. 같은 명령을 다시 실행하면 하던 단계부터 이어서 합니다.")
+        return 130
+    if failed:
+        status.data.update(state="failed", finished=now()); status.save()
+        print(f"\n{', '.join(s['name'] for s in failed)} 단계에서 멈췄습니다. 고친 뒤 같은 명령을 다시 실행하면 이 단계부터 이어서 합니다.")
+        return 1
 
     status.data.update(state="done", finished=now(), outputs=[f for f in FINAL if exists(lesson, f)])
     status.save()
-    print(f"\n모두 끝났습니다. 전체 {clock(time.time() - t_all)}")
+    print(f"\n모두 끝났습니다. 전체 {clock(time.time() - t_all)} (여러 단계가 동시에 돌아, 아래 시간을 더한 것보다 짧다)")
     for s in status.data["steps"]:
         if s["seconds"] is not None:
             print(f"  {s['name']:<10} {clock(s['seconds'])}")

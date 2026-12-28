@@ -14,6 +14,7 @@
 
 하는 일: 전사된 말을 문장 단위로 묶는다 → 20문장씩 번역을 요청한다 (슬라이드 내용과 앞뒤 문장을 함께 보냄)
         → 영어 문장을 자막 길이로 나누고 시간을 나눠 준다.
+        묶음끼리는 서로의 번역을 보지 않으므로(앞뒤 문장은 한국어로 보낸다) 여러 묶음을 동시에 요청한다.
 전사에는 잘못 받아쓴 단어가 있으므로, 번역할 때 문맥과 슬라이드를 보고 바로잡도록 요청한다.
 중간에 멈춰도 다시 실행하면 번역이 끝난 문장은 건너뛴다. (처음부터 다시 하려면 --redo)
 """
@@ -23,12 +24,16 @@ import json
 import math
 import re
 import sys
+import threading
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from apikey import require_key   # 같은 scripts 폴더
 
 BATCH = 20            # 한 번에 번역을 요청하는 문장 수
+AT_ONCE = 12          # 동시에 보내는 요청 수
+RETRIES = 8           # 요청이 몰려 거절되거나 연결이 끊기면 이 횟수까지 다시 보낸다 (기다리는 시간은 API가 알려 준 만큼)
 BEFORE, AFTER = 5, 2  # 문맥으로 함께 보내는 앞뒤 문장 수 (번역 대상은 아님)
 SENT_END = (".", "?", "!")
 SHORT_CHARS = 6       # 이보다 짧은 조각("그렇죠?" 등)은 바로 앞 문장에 붙인다
@@ -186,7 +191,8 @@ class TooLong(Exception):
 class ClaudeTranslator:
     def __init__(self, model, effort=None):
         import anthropic
-        self.client = anthropic.Anthropic(api_key=require_key())   # 키는 프로젝트 폴더의 .env에서 읽는다
+        self.client = anthropic.Anthropic(api_key=require_key(), max_retries=RETRIES)   # 키는 프로젝트 폴더의 .env에서 읽는다
+        self.lock = threading.Lock()
         self.model = model
         # effort: 답하기 전에 생각하는 양. 지정하지 않으면 모델 기본값
         self.extra = {"output_config": {"effort": effort}} if effort else {}
@@ -195,47 +201,69 @@ class ClaudeTranslator:
     def __call__(self, system, user):
         msg = self.client.messages.create(model=self.model, max_tokens=8000, system=system,
                                           messages=[{"role": "user", "content": user}], **self.extra)
-        self.input_tokens += msg.usage.input_tokens
-        self.output_tokens += msg.usage.output_tokens
+        with self.lock:   # 여러 요청이 동시에 끝나도 빠뜨리지 않고 더한다
+            self.input_tokens += msg.usage.input_tokens
+            self.output_tokens += msg.usage.output_tokens
         if msg.stop_reason == "max_tokens":
             raise TooLong()
         return "".join(b.text for b in msg.content if b.type == "text")
 
 
-def translate_all(units, translator, system, timeline, save):
-    """번역이 없는 문장을 BATCH개씩 요청한다. 응답에서 빠진 문장은 그 문장만 두 번까지 다시 요청한다."""
+def ask_all(jobs, ask, receive, at_once=AT_ONCE):
+    """요청을 at_once개씩 동시에 보낸다. ask(job)은 다른 스레드에서 돌고, 응답이 오는 대로 receive(job, 응답을 꺼내는 함수)를 부른다.
+    receive가 돌려준 job들은 이어서 보낸다 (빠진 문장을 다시 요청할 때)."""
+    pool = ThreadPoolExecutor(at_once)
+    try:
+        waiting = {pool.submit(ask, job): job for job in jobs}
+        while waiting:
+            for done in wait(waiting, return_when=FIRST_COMPLETED).done:
+                for again in receive(waiting.pop(done), done.result):
+                    waiting[pool.submit(ask, again)] = again
+    finally:
+        pool.shutdown(cancel_futures=True)   # 오류로 멈추면 아직 보내지 않은 요청은 보내지 않는다
+
+
+def translate_all(units, translator, system, timeline, save, at_once=AT_ONCE, ids=None, tell=print):
+    """번역이 없는 문장을 BATCH개씩 요청한다. 응답에서 빠진 문장은 그 문장만 두 번까지 다시 요청한다.
+    ids를 주면 그 번호의 문장만 번역한다 (나머지는 앞뒤 문맥으로만 쓴다). 진행 상황은 tell로 알린다."""
     by_id = {u["id"]: u for u in units}
-    todo = [u["id"] for u in units if not u.get("en")]
-    queue = [(todo[k:k + BATCH], 0) for k in range(0, len(todo), BATCH)]   # (문장 번호들, 다시 요청한 횟수)
+    todo = [u["id"] for u in units if not u.get("en") and (ids is None or u["id"] in ids)]
+    jobs = [(todo[k:k + BATCH], 0) for k in range(0, len(todo), BATCH)]   # (문장 번호들, 다시 요청한 횟수)
     failed = []
     t0 = time.time()
-    while queue:
-        ids, tries = queue.pop(0)
-        got = {}
+
+    def ask(job):
+        return parse_reply(translator(system, build_request(units, job[0], timeline)), set(job[0]))
+
+    def receive(job, result):
+        ids, tries = job
+        got, again = {}, []
         try:
-            got = parse_reply(translator(system, build_request(units, ids, timeline)), set(ids))
+            got = result()
         except TooLong:
             if len(ids) > 1:   # 응답이 길이 제한에 걸리면 절반씩 나눠 다시 요청한다
-                print(f"  응답이 길어 잘렸습니다. {len(ids)}문장을 둘로 나눠 다시 요청합니다")
-                queue[0:0] = [(ids[:len(ids) // 2], tries), (ids[len(ids) // 2:], tries)]
-                continue
+                tell(f"  응답이 길어 잘렸습니다. {len(ids)}문장을 둘로 나눠 다시 요청합니다")
+                return [(ids[:len(ids) // 2], tries), (ids[len(ids) // 2:], tries)]
         except ValueError as e:   # JSON이 깨진 응답도 여기로 온다 (json.JSONDecodeError는 ValueError의 한 종류)
-            print(f"  응답을 해석하지 못했습니다 ({e})")
+            tell(f"  응답을 해석하지 못했습니다 ({e})")
         for num, item in got.items():
             by_id[num]["en"] = " ".join(str(item["en"]).split())
             if str(item.get("note", "")).strip():
                 by_id[num]["note"] = str(item["note"]).strip()
         left = [i for i in ids if i not in got]
         if left and tries < 2:
-            print(f"  번역이 빠진 {len(left)}문장을 다시 요청합니다")
-            queue.insert(0, (left, tries + 1))
+            tell(f"  번역이 빠진 {len(left)}문장을 다시 요청합니다")
+            again = [(left, tries + 1)]
         else:
-            failed += left
+            failed.extend(left)
         save()
         done = sum(1 for u in units if u.get("en"))
-        print(f"[{done} / {len(units)}문장] {clock(time.time() - t0)} 지남", flush=True)
+        tell(f"[{done} / {len(units)}문장] {clock(time.time() - t0)} 지남", flush=True)
+        return again
+
+    ask_all(jobs, ask, receive, at_once)
     if failed:
-        print(f"번역을 받지 못한 문장: {failed} (다시 실행하면 이 문장만 다시 요청합니다)")
+        tell(f"번역을 받지 못한 문장: {sorted(failed)} (다시 실행하면 이 문장만 다시 요청합니다)")
     return time.time() - t0
 
 
@@ -300,6 +328,7 @@ def main():
     ap.add_argument("--timeline", default="timeline.csv", help="몇 초에 몇 페이지가 떠 있는지 (있으면 문장마다 페이지를 알려 줌)")
     ap.add_argument("--terms", default="terms_ko.txt", help="용어 목록 (있으면 참고 자료로 보냄)")
     ap.add_argument("--limit", type=int, default=None, help="앞에서부터 이 개수의 문장만 번역 (동작 확인용)")
+    ap.add_argument("--at-once", type=int, default=AT_ONCE, help=f"동시에 보낼 요청 수 (기본 {AT_ONCE})")
     ap.add_argument("--redo", action="store_true", help="이미 번역된 문장도 다시 번역")
     ap.add_argument("--show-prompt", action="store_true", help="API를 부르지 않고 첫 요청 내용만 출력")
     args = ap.parse_args()
@@ -345,7 +374,7 @@ def main():
     took = 0.0
     if any(not u.get("en") for u in units):
         translator = ClaudeTranslator(args.model, args.effort)
-        took = translate_all(units, translator, system, timeline, save)
+        took = translate_all(units, translator, system, timeline, save, args.at_once)
         usage["input_tokens"] += translator.input_tokens
         usage["output_tokens"] += translator.output_tokens
         usage["seconds"] = round(usage["seconds"] + took, 1)

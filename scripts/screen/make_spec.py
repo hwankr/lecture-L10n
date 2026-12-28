@@ -22,6 +22,8 @@
     [자료만] 화면에서 찾지 못한 강의자료 문단
     [넘침]   영어가 길어 원래 줄 수에 들어가지 않은 문단 (글자를 줄여도 넘친 경우)
     [빠짐]   응답이 화면과 맞지 않아 넣지 못한 문단 (그 줄은 한국어로 남는다)
+
+페이지끼리는 서로 상관이 없으므로 여러 페이지를 동시에 요청한다.
 """
 import argparse
 import base64
@@ -29,6 +31,7 @@ import json
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -41,6 +44,8 @@ sys.path.insert(0, str(HERE.parent))
 
 import render_en        # noqa: E402
 import realtime_sim as rs   # noqa: E402  요청문, 조각 그림, 응답 해석을 그대로 쓴다
+
+AT_ONCE = 8   # 동시에 요청하는 페이지 수
 
 EXTRA = """
 The lecturer's slide file has already been translated into English and reviewed by a person. Below are the paragraphs of
@@ -157,6 +162,7 @@ def main():
     ap.add_argument("--model", default="claude-opus-5-5", help="claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5(기본)")
     ap.add_argument("--effort", choices=["low", "medium", "high"], default=None, help="모델이 생각하는 양 (기본: 모델 기본값)")
     ap.add_argument("--image-scale", type=int, default=2, help="모델에 보낼 화면 확대 배율")
+    ap.add_argument("--at-once", type=int, default=AT_ONCE, help=f"동시에 요청할 페이지 수 (기본 {AT_ONCE})")
     ap.add_argument("--show-prompt", action="store_true", help="API를 부르지 않고 보낼 그림과 요청문만 저장")
     ap.add_argument("--from-response", default=None, metavar="폴더", help="API를 부르지 않고, 이 폴더의 page_XX.json에 저장된 응답으로 다시 만든다")
     ap.add_argument("--work", default="work/spec", help="응답과 기록을 남기는 폴더")
@@ -191,11 +197,11 @@ def main():
     if not args.show_prompt and not args.from_response:
         import anthropic
         from apikey import require_key
-        client = anthropic.Anthropic(api_key=require_key())
+        client = anthropic.Anthropic(api_key=require_key(), max_retries=8)   # 요청이 몰려 거절되면 API가 알려 준 만큼 기다렸다가 다시 보낸다
     extra = {"output_config": {"effort": args.effort}} if args.effort else {}
 
-    report, total_in, total_out = [], 0, 0
-    for name in targets:
+    def ask(name):
+        """한 페이지를 준비하고 모델에 요청한다. 돌려주는 값: (화면, 줄, 강의자료 문단, 조각, 응답, 기록). --show-prompt면 응답이 None."""
         img = render_en.clean_ink(imread_any(Path(args.pages) / f"{name}.png"))
         lines = json.load(open(Path(args.lines) / f"{name}.json", encoding="utf-8"))
         pairs = pairs_all.get(page_number(name), [])
@@ -206,7 +212,7 @@ def main():
             imwrite_any(work / f"{name}_page.png", up)
             (work / f"{name}_prompt.txt").write_text(prompt, encoding="utf-8")
             print(f"{name}: 줄 {len(lines)}개, 강의자료 문단 {len(pairs)}개 → {work / (name + '_prompt.txt')}")
-            continue
+            return img, lines, pairs, pieces, None, None
 
         log = {"model": args.model, "effort": args.effort, "seconds": 0.0, "input_tokens": 0, "output_tokens": 0}
         if args.from_response:
@@ -222,7 +228,22 @@ def main():
             msg = client.messages.create(model=args.model, max_tokens=8000, messages=[{"role": "user", "content": content}], **extra)
             text = "".join(b.text for b in msg.content if b.type == "text")
             log.update(seconds=round(time.time() - tic, 1), input_tokens=msg.usage.input_tokens, output_tokens=msg.usage.output_tokens)
-            total_in += msg.usage.input_tokens; total_out += msg.usage.output_tokens
+        return img, lines, pairs, pieces, text, log
+
+    # 요청은 여러 페이지를 동시에 보내고, 받은 것은 페이지 순서대로 정리한다
+    report, total_in, total_out = [], 0, 0
+    pool = ThreadPoolExecutor(args.at_once)
+    jobs = [pool.submit(ask, name) for name in targets]
+    for name, job in zip(targets, jobs):
+        try:
+            img, lines, pairs, pieces, text, log = job.result()
+        except BaseException:
+            pool.shutdown(cancel_futures=True)   # 오류로 멈추면 아직 보내지 않은 페이지는 요청하지 않는다
+            raise
+        if text is None:
+            continue
+        if client:
+            total_in += log["input_tokens"]; total_out += log["output_tokens"]
 
         right = rs.page_right(lines)
         try:

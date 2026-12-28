@@ -35,9 +35,10 @@ from lxml import etree   # noqa: E402
 import translate_pptx as tp   # noqa: E402
 import fix_layout as fl       # noqa: E402
 
+AT_ONCE = 12                      # 동시에 번역을 요청하는 줄 수
+MIN_SECONDS_BETWEEN_CALLS = 0.1   # 요청과 요청 사이에 두는 시간. 한꺼번에 몰리지 않게 조금씩 띄운다
 # 노트북의 설정값 그대로
 EFFORT = "medium"
-MIN_SECONDS_BETWEEN_CALLS = 1.0
 MAX_TRIES = 3
 MIN_BODY_PT = 12.0
 MIN_LABEL_PT = 11.0
@@ -113,7 +114,7 @@ def translate(src, out, call, work, glossary=None, fix=True, progress=print, inf
         shutil.copyfile(out, keep)
         progress(f"이전 {out.name} → {keep}")
     result, rows = tp.translate_pptx(str(src), str(raw), call, glossary=glossary, csv_path=str(work / "translate.csv"),
-                                     progress=progress, max_tries=MAX_TRIES)
+                                     progress=progress, max_tries=MAX_TRIES, at_once=AT_ONCE)
     result.update(dict(getattr(call, "usage", {})), **getattr(call, "info", {}))
     result.update(source=src.name, output=out.name, use_glossary=bool(glossary), **(info or {}))
     fixed = False

@@ -200,6 +200,12 @@ function showList() {
   tick();
 }
 
+// 지금 도는 단계. 서로 기다릴 필요가 없는 단계는 동시에 돈다
+function nowText(running) {
+  if (running.length === 1) return `${running[0].n}번째 단계 · ${running[0].title}`;
+  return `${running.length}개 단계를 동시에 · ${running.map((s) => s.title.replace(/ \(.*\)$/, "")).join(", ")}`;
+}
+
 function drawList(data) {
   setHTML($("#demo"), data.demo ? `<div class="notice info">시험 모드입니다. 실제 단계 대신 몇 초짜리 가짜 단계가 돌고, 결과 파일은 올린 파일의 사본입니다.</div>` : "");
   foot.textContent = `차시 폴더: ${data.folder}`;
@@ -209,7 +215,7 @@ function drawList(data) {
   }
   setHTML($("#list"), data.lessons.map((l) => {
     let note = l.message;
-    if (l.state === "running" && l.current) note = `${l.current.n}번째 단계 ${l.current.name}: ${l.current.title}`;
+    if (l.state === "running" && l.running.length) note = nowText(l.running);
     return `<a href="#/l/${esc(l.name)}">
       <span class="name">${esc(l.name)}</span>
       <span>${badge(l.state)}</span>
@@ -378,7 +384,7 @@ function drawLesson(name, d, local) {
   let buttons = "";
   if (d.state === "running" || d.state === "queued") {
     buttons = local.confirmStop
-      ? `<span class="muted">${d.state === "queued" ? "대기 줄에서 뺄까요?" : "멈출까요? 지금 단계는 다음에 처음부터 다시 합니다."}</span>
+      ? `<span class="muted">${d.state === "queued" ? "대기 줄에서 뺄까요?" : "멈출까요? 지금 도는 단계는 다음에 처음부터 다시 합니다."}</span>
          <button class="btn danger" data-act="stop-yes" ${can ? "" : "disabled"}>${d.state === "queued" ? "줄에서 빼기" : "멈추기"}</button>
          <button class="btn" data-act="stop-no">계속 두기</button>`
       : `<button class="btn danger" data-act="stop">${d.state === "queued" ? "줄에서 빼기" : "멈추기"}</button>`;
@@ -391,7 +397,7 @@ function drawLesson(name, d, local) {
     buttons = `<button class="btn primary" disabled title="빠진 입력 파일을 올리면 실행할 수 있습니다">실행</button>`;
   }
   const meta = [];
-  if (d.current) meta.push(`이 단계 ${clock(d.current.elapsed)}째`);
+  if (d.running.length === 1) meta.push(`이 단계 ${clock(d.running[0].elapsed)}째`);
   if (d.run && d.state === "running") meta.push(`시작한 지 ${clock(d.run.seconds)}`);
   else if (d.run && d.run.finished) meta.push(`마지막 실행 ${d.run.finished.replace("T", " ")} 종료, ${clock(d.run.seconds)} 걸림`);
   // 구역마다 따로 그린다. 2초마다 바뀌는 것(걸린 시간)과 단추를 한 구역에 두면, 누르는 사이에 단추가 새로 그려져 누른 것이 사라진다
@@ -400,7 +406,7 @@ function drawLesson(name, d, local) {
   setHTML($("#error"), local.error ? `<div class="notice bad">${esc(local.error)}</div>` : "");
   // 진행: 막대는 같은 요소의 폭만 바꿔서, 단계가 끝날 때마다 부드럽게 차오르게 한다
   setHTML($("#count"), `<b>${d.done}</b> / ${d.total} 단계 완료`);
-  setHTML($("#now"), d.current ? `지금 ${d.current.n}번째 단계 · ${esc(d.current.title)}` : "");
+  setHTML($("#now"), d.running.length ? `지금 ${esc(nowText(d.running))}` : "");
   const m = $("#meter");
   m.className = `meter ${d.state}`;
   m.setAttribute("aria-valuemax", d.total);

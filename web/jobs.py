@@ -58,28 +58,23 @@ STEP_RESULTS = {
              ("screen_spec.json", "화면 번역 사양", "줄 자리마다 써넣을 영어 문장")],
     "render": [("prepared_en/*.png", "영문 화면", "번역을 원본 줄 자리에 써넣은 화면"),
                ("pages_ko/*.png", "한국어 화면", "페이지를 알아볼 때 비교하는 원본 화면")],
-    "screen": [("runs/rt_prepared/out.mp4", "영문 화면 영상", "슬라이드만 영어로 바꾼 것. 필기는 원래 자리, 소리는 원래 강의"),
-               ("runs/rt_prepared/events.csv", "화면 전환 기록", "언제 어느 페이지로 바꿨는지")],
     "transcribe": [("subs/ko.srt", "한국어 전사", "시각이 붙은 한국어 자막")],
     "translate": [("subs/en.srt", "영어 자막", "전사를 번역한 자막")],
-    "subs": [("out/out_en_subs.mp4", "영문 화면 + 영어 자막", "필기는 원래 자리, 소리는 원래 강의")],
     "say": [("dub/say.json", "읽을 문장", "자막 문장(en)과 소리 내어 읽을 문장(say)")],
-    "dub": [("out/out_en_dub.mp4", "영문 화면 + 영어 자막 + 영어 음성", "필기는 원래 자리"),
-            ("dub/en.wav", "영어 음성", "합성한 음성만"),
+    "dub": [("dub/en.wav", "영어 음성", "합성한 음성만"),
             ("dub/report.csv", "음성 배치 기록", "문장마다 시작 시각, 밀린 시간, 빠르기")],
-    "dub_bg": [("out/out_en_dub_bg.mp4", "영어 음성 + 원래 소리", "원래 강의 소리를 작게 깐 것. 필기는 원래 자리")],
     "ink": [("ink/check/*.jpg", "필기 확인 그림", "지우기 직전 화면에 획 번호와 분류를 표시한 것"),
-            ("ink/summary.txt", "요약", "획 수와 분류별 집계"),
-            ("ink/events.csv", "획 목록", "획마다 시각, 자리, 모양, 무엇에 한 필기인지")],
+            ("ink/summary.txt", "요약", "획 수와 분류별 집계")],
+    "ink_table": [("ink/events.csv", "획 목록", "획마다 시각, 자리, 모양, 무엇에 한 필기인지, 그때 한 말")],
     "pairs": [("align_spec.json", "짝 목록", "한국어 구와 영어 구"),
               ("work/pairs/*_lines.png", "줄 그림", "짝 목록을 요청할 때 보낸 그림")],
     "align": [("align/check/*.jpg", "대응 확인 그림", "위는 한국어 화면, 아래는 영문 화면. 같은 번호와 색이 한 짝"),
               ("align/page_??.csv", "대응표", "짝마다 양쪽 화면에서의 자리")],
     "move": [("out/out_en_ink.mp4", "필기를 옮긴 영상", "영문 화면 + 옮긴 필기, 소리는 원래 강의"),
              ("out/move_ink_report.csv", "옮긴 필기 목록", "획마다 어느 구에서 어느 구로 옮겼는지")],
+    "ink_subs": [("out/out_en_ink_subs.mp4", *OUTPUT_LABELS["out/out_en_ink_subs.mp4"])],
     "merge": [("out/out_en_ink_dub.mp4", *OUTPUT_LABELS["out/out_en_ink_dub.mp4"]),
-              ("out/out_en_ink_dub_bg.mp4", *OUTPUT_LABELS["out/out_en_ink_dub_bg.mp4"]),
-              ("out/out_en_ink_subs.mp4", *OUTPUT_LABELS["out/out_en_ink_subs.mp4"])],
+              ("out/out_en_ink_dub_bg.mp4", *OUTPUT_LABELS["out/out_en_ink_dub_bg.mp4"])],
 }
 KINDS = {".mp4": "video", ".wav": "audio", ".png": "image", ".jpg": "image", ".jpeg": "image",
          ".csv": "table", ".srt": "text", ".txt": "text", ".json": "text"}   # 그 밖의 것은 내려받기만 한다
@@ -381,8 +376,10 @@ class Jobs:
         self.plans[name] = (time.time(), result)
         return result
 
-    def step_log(self, lesson, n, step):
-        return lesson / "work" / "run_all" / f"{n:02d}_{step}.log"
+    def step_log(self, lesson, step):
+        """단계의 로그 파일. 앞에 붙은 번호는 돌릴 때의 순서라서 (단계 목록이 바뀌면 달라진다) 이름으로 찾는다. 없으면 None."""
+        found = [p for p in (lesson / "work" / "run_all").glob(f"??_{step}.log") if p.is_file()]
+        return max(found, key=lambda p: p.stat().st_mtime) if found else None
 
     def view(self, name, detail=True):
         """차시 하나의 지금 상태. 화면이 이것만 보고 그린다."""
@@ -413,11 +410,12 @@ class Jobs:
                                 reason=(s.get("reason") or "실패") if failed else "중간에 멈춤. 다시 실행하면 이 단계부터 한다")
                 if step["state"] in ("done", "failed"):
                     step["seconds"] = s.get("seconds")
-            step["log"] = self.step_log(lesson, n, row["name"]).is_file()
+            step["log"] = self.step_log(lesson, row["name"]) is not None
             step["results"] = detail and step["state"] == "done" and bool(step_groups(lesson, row["name"]))
             steps.append(step)
 
         by_state = lambda state: next((s for s in steps if s["state"] == state), None)   # noqa: E731
+        running = [s for s in steps if s["state"] == "running"]   # 여러 단계가 동시에 돌 수 있다
         current, failed, halted = by_state("running"), by_state("failed"), by_state("stopped")
         counted = [s for s in steps if s["state"] not in ("off", "skipped")]
         done = sum(1 for s in counted if s["state"] == "done")
@@ -446,7 +444,7 @@ class Jobs:
 
         out = {"name": name, "state": state, "message": message, "done": done, "total": len(counted),
                "bar": [s["state"] for s in steps],
-               "current": current and {k: current[k] for k in ("n", "name", "title", "elapsed")}}
+               "running": [{k: s[k] for k in ("n", "name", "title", "elapsed")} for s in running]}
         if not detail:
             return out
 
@@ -477,7 +475,7 @@ class Jobs:
         shown = current if active else (failed if state == "failed" else None)
         if shown and shown["log"]:
             log = {"which": shown["name"], "title": f"{shown['name']} 단계의 출력",
-                   "text": tail(self.step_log(lesson, shown["n"], shown["name"]), 14 if active else 40)}
+                   "text": tail(self.step_log(lesson, shown["name"]), 14 if active else 40)}
         elif (active or state == "failed") and (lesson / "work" / "web" / "run.log").is_file():
             log = {"which": "run", "title": "전체 실행 로그", "text": tail(lesson / "work" / "web" / "run.log", 14 if active else 40)}
 
@@ -493,7 +491,7 @@ class Jobs:
                 out.append(self.view(name, detail=False))
             except Exception as e:   # noqa: BLE001  (폴더 하나가 이상해도 목록은 보여 준다)
                 out.append({"name": name, "state": "error", "message": f"상태를 읽지 못했습니다: {e}",
-                            "done": 0, "total": 0, "bar": [], "current": None})
+                            "done": 0, "total": 0, "bar": [], "running": []})
         return out
 
     def log_path(self, name, which):
@@ -502,11 +500,10 @@ class Jobs:
         if which == "run":
             path = lesson / "work" / "web" / "run.log"
         else:
-            order = [st["name"] for st in self.run_all.steps_for(self.video, False)]
-            if which not in order:
+            if which not in [st["name"] for st in self.run_all.steps_for(self.video, False)]:
                 raise Refused(f"없는 단계입니다: {which}", 404)
-            path = self.step_log(lesson, order.index(which) + 1, which)
-        if not path.is_file():
+            path = self.step_log(lesson, which)
+        if path is None or not path.is_file():
             raise Refused("아직 로그가 없습니다.", 404)
         return path
 

@@ -98,7 +98,8 @@ def main():
             raise SystemExit(f"파일을 찾지 못했습니다: {p}")
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path("work").mkdir(exist_ok=True)
-    ass = "work/subs_burn.ass"   # ffmpeg 필터에는 드라이브 문자(C:)가 없는 상대 경로를 넘긴다
+    # ffmpeg 필터에는 드라이브 문자(C:)가 없는 상대 경로를 넘긴다. 이름은 결과마다 다르게 해서 동시에 돌려도 섞이지 않게 한다
+    ass = f"work/subs_burn_{re.sub(r'[^A-Za-z0-9_-]', '_', Path(args.out).stem)}.ass"
 
     width, height = video_size(args.video)
     kept = write_ass(read_srt(args.subs), ass, width, height, args.font, args.size, args.margin, args.start, args.end)

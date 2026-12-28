@@ -6,9 +6,11 @@
     python ..\\..\\scripts\\merge_all.py                                              전체
     python ..\\..\\scripts\\merge_all.py --start 980 --end 1086 --out-dir out\\check    7페이지 시작 구간만
     python ..\\..\\scripts\\merge_all.py --video out\\out_en_ink_live.mp4               짝 목록을 수업 중에 받은 필기 영상으로
+    python ..\\..\\scripts\\merge_all.py --with-subs out\\out_en_ink_subs.mp4          자막을 이미 입힌 영상에 소리만 (run_all.py가 쓰는 방법)
 
-필요한 것: out\\out_en_ink.mp4 (move_ink.py --delay 4 결과), subs\\en.srt (translate_subs.py 결과),
-           out\\out_en_dub.mp4, out\\out_en_dub_bg.mp4 (dub.py 결과. 여기서는 소리만 가져온다), ffmpeg
+필요한 것: out\\out_en_ink.mp4 (move_ink.py --delay 4 결과), subs\\en.srt (translate_subs.py 결과), ffmpeg,
+           dub\\en.m4a, dub\\en_bg.m4a (dub.py --sound-only --bg 0.15 결과).
+           예전 방식으로 만든 out\\out_en_dub.mp4, out\\out_en_dub_bg.mp4가 더 나중 것이면 거기서 소리를 가져온다
 결과 (이름은 --video의 이름 뒤에 붙는다):
       out\\out_en_ink_subs.mp4      영문 화면 + 옮긴 필기 + 영어 자막. 소리는 원래 강의
       out\\out_en_ink_dub.mp4       위 화면 + 영어 음성
@@ -25,7 +27,7 @@ import sys
 from pathlib import Path
 
 BURN = Path(__file__).parent / "burn_subs.py"
-MAX_DIFF = 1.0   # 필기 영상과 음성 영상의 길이가 이보다(초) 다르면 같은 강의의 결과가 아니라고 본다
+MAX_DIFF = 1.0   # 필기 영상과 음성의 길이가 이보다(초) 다르면 같은 강의의 결과가 아니라고 본다
 
 
 def duration_of(path):
@@ -35,18 +37,28 @@ def duration_of(path):
     return float(out.strip())
 
 
+def newest(*paths):
+    """있는 것 중 가장 나중에 만든 파일. 하나도 없으면 첫 번째 이름."""
+    found = [p for p in paths if Path(p).exists()]
+    return max(found, key=lambda p: Path(p).stat().st_mtime) if found else paths[0]
+
+
 def main():
     ap = argparse.ArgumentParser(description="필기 영상에 영어 자막과 영어 음성을 입혀 합본 만들기")
     ap.add_argument("--video", default="out/out_en_ink.mp4", help="필기를 옮긴 영문 화면 영상 (move_ink.py 결과)")
     ap.add_argument("--subs", default="subs/en.srt", help="영어 자막")
-    ap.add_argument("--dub", default="out/out_en_dub.mp4", help="영어 음성을 가져올 영상 (dub.py 결과)")
-    ap.add_argument("--dub-bg", default="out/out_en_dub_bg.mp4", help="원래 소리를 깐 영어 음성을 가져올 영상 (dub.py --bg 결과). 없으면 건너뛴다")
+    ap.add_argument("--with-subs", default=None, help="자막을 이미 입힌 영상. 주면 자막은 입히지 않고 소리만 바꾼다")
+    ap.add_argument("--dub", default=None, help="영어 음성을 가져올 파일 (기본: dub\\en.m4a 또는 out\\out_en_dub.mp4)")
+    ap.add_argument("--dub-bg", default=None, help="원래 소리를 깐 영어 음성을 가져올 파일 (기본: dub\\en_bg.m4a 또는 out\\out_en_dub_bg.mp4). 없으면 건너뛴다")
+    ap.add_argument("--name", default=None, help="결과 이름의 앞부분 (기본: --video의 이름)")
     ap.add_argument("--out-dir", default="out")
     ap.add_argument("--start", type=float, default=0, help="처리할 구간 시작(초)")
     ap.add_argument("--end", type=float, default=None, help="처리할 구간 끝(초). 빼면 영상 끝까지")
     args = ap.parse_args()
 
-    for p in (args.video, args.subs, args.dub):
+    args.dub = args.dub or newest("dub/en.m4a", "out/out_en_dub.mp4")
+    args.dub_bg = args.dub_bg or newest("dub/en_bg.m4a", "out/out_en_dub_bg.mp4")
+    for p in (args.with_subs, args.dub) if args.with_subs else (args.video, args.subs, args.dub):
         if not Path(p).exists():
             raise SystemExit(f"파일을 찾지 못했습니다: {p}")
     sounds = [(args.dub, "dub")]
@@ -54,21 +66,27 @@ def main():
         sounds.append((args.dub_bg, "dub_bg"))
     else:
         print(f"원래 소리를 깐 음성이 없어 건너뜁니다: {args.dub_bg}")
-    length = duration_of(args.video)
+    screen = args.with_subs or args.video
+    length = duration_of(screen)
     for src, _ in sounds:
         if abs(duration_of(src) - length) > MAX_DIFF:
-            raise SystemExit(f"길이가 다릅니다: {args.video} {length:.1f}초, {src} {duration_of(src):.1f}초. 같은 강의의 전체 영상이어야 합니다.")
+            raise SystemExit(f"길이가 다릅니다: {screen} {length:.1f}초, {src} {duration_of(src):.1f}초. 같은 강의의 전체 영상이어야 합니다.")
 
     # 1) 자막 입히기. 화면을 다시 만드는 것은 이 단계뿐이다
-    stem = Path(args.video).stem
+    stem = args.name or Path(args.video).stem
     out_dir = Path(args.out_dir)
-    with_subs = out_dir / f"{stem}_subs.mp4"
-    cmd = [sys.executable, str(BURN), "--subs", args.subs, "--video", args.video, "--out", str(with_subs)]
-    if args.start:
-        cmd += ["--start", str(args.start)]
-    if args.end is not None:
-        cmd += ["--end", str(args.end)]
-    subprocess.run(cmd, check=True)
+    if args.with_subs:
+        if args.start or args.end is not None:
+            raise SystemExit("--with-subs는 영상 전체에만 쓸 수 있습니다. 구간만 만들려면 --video를 씁니다.")
+        with_subs = Path(args.with_subs)
+    else:
+        with_subs = out_dir / f"{stem}_subs.mp4"
+        cmd = [sys.executable, str(BURN), "--subs", args.subs, "--video", args.video, "--out", str(with_subs)]
+        if args.start:
+            cmd += ["--start", str(args.start)]
+        if args.end is not None:
+            cmd += ["--end", str(args.end)]
+        subprocess.run(cmd, check=True)
 
     # 2) 소리 바꾸기. 화면은 1)의 것을 그대로 옮기고 소리만 dub.py 결과에서 가져온다
     whole = args.start == 0 and args.end is None

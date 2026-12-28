@@ -2,7 +2,8 @@
 
 한국어 강의 영상의 슬라이드 화면을 영문으로 바꾸는 실험 코드.
 
-- **전체 실행**: 한국어 강의자료와 강의 영상을 넣으면, 아래 단계를 순서대로 돌려 영문 강의자료와 합본 영상까지 만든다.
+- **전체 실행**: 한국어 강의자료와 강의 영상을 넣으면, 아래 단계를 모두 돌려 영문 강의자료와 합본 영상까지 만든다. 서로 기다릴 필요가 없는 단계는 동시에 돌린다.
+- **수업 중에 미리 만들기**: 녹화되고 있는 파일을 따라가며 같은 일을 그때그때 해 둔다. 47분 강의에서는 녹화를 멈추고 16초 뒤에 합본 영상이 나왔다.
 - **웹**: 강의 영상과 강의자료를 브라우저에서 올리면 전체 실행을 돌리고, 진행 상태와 결과를 보여 준다.
 - **강의자료 번역**: 강의자료(PPTX)를 영어로 번역하고 레이아웃을 보정한다. 번역한 문장을 영상 화면에도 그대로 쓴다.
 - **1번**: 미리 번역해 둔 영문 강의자료를 영상의 슬라이드 자리에 입힌다.
@@ -18,7 +19,8 @@
 ```
 lecture-L10n/
 ├─ scripts/                   실행 코드
-│  ├─ run_all.py              [전체 실행] 강의자료와 영상에서 합본 영상까지 모든 단계를 순서대로 실행
+│  ├─ run_all.py              [전체 실행] 강의자료와 영상에서 합본 영상까지 모든 단계를 실행 (서로 상관없는 단계는 동시에)
+│  ├─ live_lesson.py          [수업 중] 녹화되고 있는 파일을 따라가며 합본 영상까지 미리 만들기
 │  ├─ translate_slides.py     [강의자료] PPTX를 영어로 번역하고 레이아웃 보정
 │  ├─ export_slides.py        [강의자료] PPTX를 슬라이드마다 그림으로 내보내기 (ko 폴더)
 │  ├─ pptx/
@@ -38,6 +40,7 @@ lecture-L10n/
 │  ├─ move_ink.py             [필기] 한글 단어에 친 필기를 영문 화면의 맞는 영어 구 자리로 옮겨 그리기
 │  ├─ realtime_ink.py         [필기] 실시간 시뮬레이션 (영상을 한 번만 읽으며 추적 → 짝 요청 → 옮겨 그리기)
 │  ├─ merge_all.py            [합본] 필기를 옮긴 영상에 영어 자막과 영어 음성 입히기
+│  ├─ frames.py               영상을 구간으로 나눠 읽기 (여러 구간을 동시에 처리하는 스크립트들이 함께 쓴다)
 │  └─ screen/
 │     ├─ detect_lines.py      화면에서 글자 줄 위치 찾기 (Tesseract)
 │     ├─ render_en.py         한국어 줄을 지우고 같은 자리에 영어 써넣기
@@ -64,11 +67,11 @@ lecture-L10n/
 │     ├─ prepared_en/         원본 줄 자리에 영어를 써넣은 화면 (3번)
 │     ├─ out/                 1번 결과 영상
 │     ├─ subs/                전사·번역 결과 (ko.json, ko.srt, en.json, en.srt)
-│     ├─ dub/                 더빙 결과 (say.json, en.wav, report.csv)
+│     ├─ dub/                 더빙 결과 (say.json, en.wav, en.m4a, en_bg.m4a, report.csv)
 │     ├─ ink/                 필기 이벤트 결과 (events.csv, events.json, clears.csv, summary.txt, check/)
 │     ├─ align/               대응표 결과 (page_XX.json, page_XX.csv, page_XX_strokes.csv, check/)
 │     ├─ runs/                2번 실행 결과 (실행마다 rt_<모델> 폴더), 필기 실시간 실행 결과 (rt_ink_<pairs> 폴더)
-│     ├─ work/                중간 산출물 (확인용 이미지, 줄 위치, 시험용 장면)
+│     ├─ work/                중간 산출물 (확인용 이미지, 줄 위치, 시험용 장면, 수업 중에 만들 때의 기록 live/)
 │     └─ meeting/             미팅에서 보여줄 자료 (00_README.md에 순서)
 ├─ meeting_4-4/               4차 미팅 작업 묶음 (과제별 스크립트·결과 복사본, 00_README.md에 설명)
 ├─ .env                       API 키 (깃에 올리지 않음. 형식은 .env.example)
@@ -87,6 +90,7 @@ pip install -r requirements.txt
 - ffmpeg
 - Tesseract OCR: `tesseract --list-langs`에 `kor`가 보여야 한다. (2번, 3번 화면 만들기에서 사용)
 - 강의자료를 그림으로 내보낼 때: PowerPoint(윈도우) 또는 LibreOffice
+- (선택) NVIDIA 그래픽카드가 있을 때: `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` (내려받는 크기 약 1.3GB). 전사를 그래픽카드로 한다. 47분 강의에서 8분 23초 → 1분 12초
 - Claude API 키: 프로젝트 폴더의 `.env` 파일에 적는다 (바로 아래 설명)
 
 ### API 키
@@ -110,7 +114,7 @@ cd lessons\w01-1
 
 ## 전체 실행
 
-차시 폴더에 강의 영상(`lecture01.mp4`)과 한국어 강의자료(`slides_ko.pptx`)를 넣고 실행하면, 아래에 설명한 단계를 순서대로 돌린다.
+차시 폴더에 강의 영상(`lecture01.mp4`)과 한국어 강의자료(`slides_ko.pptx`)를 넣고 실행하면, 아래에 설명한 단계를 모두 돌린다.
 
 ```
 python ..\..\scripts\run_all.py --list
@@ -127,6 +131,8 @@ python ..\..\scripts\run_all.py --only ink move
 | --from 단계 | 그 단계부터 끝까지 다시 실행 (앞 단계의 입력을 고쳤을 때) |
 | --to 단계 | 그 단계까지만 실행 |
 | --only 단계 ... | 고른 단계만 다시 실행. 뒤 단계는 건드리지 않는다 |
+| --extra | 필기를 옮기지 않은 예전 형태의 영상까지 만든다 (screen, subs, dub_video 단계). 합본 영상을 만드는 데는 쓰지 않아서 기본으로는 하지 않는다 |
+| --jobs N | 동시에 돌릴 단계 수의 한도. 1이면 한 단계씩 차례로 (기본: 한도 없음) |
 | --force | 모든 단계를 다시 실행 |
 | --redo-api | API를 쓰는 단계에서 이미 받은 결과도 다시 받는다. 사람이 고친 `screen_spec.json`, `align_spec.json`도 다시 만들어진다 |
 | --lesson, --video | 차시 폴더 (기본: 지금 폴더), 강의 영상 파일 이름 (기본 lecture01.mp4) |
@@ -142,32 +148,101 @@ python ..\..\scripts\run_all.py --only ink move
 | lines | 글자 줄 위치 (screen/detect_lines.py) | work/lines/ |
 | spec | 영문 강의자료의 문장을 화면 줄 자리에 맞춤 (screen/make_spec.py) [API] | screen_spec.json |
 | render | 영문 화면 (screen/render_en.py) | prepared_en/, pages_ko/ |
-| screen | 영상의 화면을 영문 화면으로 교체 (realtime_sim.py --translator prepared) | runs/rt_prepared/out.mp4 |
 | transcribe | 전사 (transcribe.py) | subs/ko.json, ko.srt |
 | translate | 자막 번역 (translate_subs.py) [API] | subs/en.json, en.srt |
-| subs | 자막 입히기 (burn_subs.py) | out/out_en_subs.mp4 |
 | say | 읽을 문장 (speech_text.py) [API] | dub/say.json |
-| dub, dub_bg | 영어 음성 (dub.py, dub.py --bg 0.15) | out/out_en_dub.mp4, out_en_dub_bg.mp4 |
-| ink | 필기 이벤트 표 (ink_events.py) | ink/ |
+| dub | 영어 음성, 거기에 원래 소리를 작게 깐 것 (dub.py --sound-only --bg 0.15) | dub/en.m4a, en_bg.m4a, en.wav, report.csv |
+| ink | 필기를 획 단위로 떼기 (ink_events.py --no-speech) | ink/events.json |
+| ink_table | 획마다 그때의 말을 붙인 표 (ink_events.py --table-only) | ink/events.csv |
 | pairs | 짝 목록 (screen/make_pairs.py) [API] | align_spec.json |
 | align | 대응표 (screen/align_phrases.py) | align/ |
 | move | 필기 옮겨 그리기 (move_ink.py --delay 4) | out/out_en_ink.mp4 |
-| merge | 합본 (merge_all.py) | out/out_en_ink_subs.mp4, out_en_ink_dub.mp4, out_en_ink_dub_bg.mp4 |
+| ink_subs | 필기를 옮긴 영상에 자막 입히기 (burn_subs.py) | out/out_en_ink_subs.mp4 |
+| merge | 합본: 자막까지 넣은 영상에 영어 음성 입히기 (merge_all.py --with-subs) | out/out_en_ink_dub.mp4, out_en_ink_dub_bg.mp4 |
+
+`--extra`를 주면 더 하는 단계 (필기가 원래 자리에 있는 영상):
+
+| 단계 | 하는 일 | 결과 |
+| --- | --- | --- |
+| screen | 영상의 화면을 영문 화면으로 교체 (realtime_sim.py --translator prepared) | runs/rt_prepared/out.mp4 |
+| subs | 자막 입히기 (burn_subs.py) | out/out_en_subs.mp4 |
+| dub_video | 영어 음성 입히기 (merge_all.py) | out/out_en_dub.mp4, out_en_dub_bg.mp4 |
 
 실행 규칙:
 
+- 필요한 것이 다 만들어진 단계부터 바로 시작한다. 그래서 전사를 하는 동안 화면 번역과 필기 추적이 함께 돈다. 음성 합성은 다른 단계가 쓰고 남는 코어로 돈다.
 - 결과가 이미 있는 단계는 건너뛴다. 어떤 단계의 결과가 바뀌면 그 결과를 쓰는 뒤 단계도 다시 실행한다. 다시 실행했는데 결과가 전과 같으면 뒤 단계는 건드리지 않는다.
 - API를 쓰는 단계는 이미 받은 결과를 그대로 쓰고 빠진 것만 새로 요청한다. 처음부터 다시 받으려면 `--redo-api`.
 - `slides_ko.pptx`가 없으면 pptx, slides, spec 단계는 하지 않고, 손으로 준비한 `ko\`와 `screen_spec.json`을 쓴다.
 - 영문 강의자료(`slides_en.pptx`)와 `ko\`의 그림은 이미 있으면 `--from`, `--force`로도 다시 만들지 않는다. 다시 만들려면 `--only pptx` (그림은 폴더를 비운 뒤 `--only slides`).
-- 한 단계가 실패하거나 중간에 꺼지면 거기서 멈추고, 같은 명령을 다시 실행하면 그 단계부터 이어서 한다. 쓰다 만 결과 파일은 완료로 보지 않는다.
+- 한 단계가 실패하면 새 단계를 시작하지 않고, 이미 돌던 단계가 끝나면 멈춘다. 중간에 꺼졌을 때도 같은 명령을 다시 실행하면 끝나지 않은 단계부터 이어서 한다. 쓰다 만 결과 파일은 완료로 보지 않는다.
 - 진행 상태는 `work\run_all\status.json`에 단계마다 남는다 (상태, 걸린 시간, 명령). 단계별 출력은 `work\run_all\NN_이름.log`.
 
-47분 영상 한 편을 CPU 2코어에서 돌리면, 전사와 API 단계를 빼고 1시간이 걸렸다 (화면 교체 12분, 자막 입히기 4분, 음성 합성 24분, 필기 표 4분, 필기 옮겨 그리기 12분, 합본 3분). 전사는 22분쯤 더 걸린다.
+47분 강의 한 편을 처음부터 끝까지 만드는 데 8분 32초가 걸렸다 (라이젠 7 7800X3D 8코어, 전사는 RTX 4060 Ti로). 같은 컴퓨터에서 한 단계씩 차례로 돌리던 때는 63분이었다.
+가장 오래 걸린 것은 영어 음성 6분 13초와 필기 옮겨 그리기 3분 12초다 (다른 단계와 함께 돌면서 걸린 시간). 그래픽카드가 없으면 전사에 8분 23초가 걸리고, 그때의 전체 시간은 재지 않았다.
+
+## 수업 중에 미리 만들기
+
+전체 실행은 녹화가 끝난 영상을 한꺼번에 처리한다. 이 방법은 같은 일을 수업을 하는 동안 앞에서부터 조금씩 해 두어서, 녹화를 멈추면 마지막 1분 남짓만 남게 한다.
+47분 강의를 실제 속도로 흘려보내며 재 보니, 녹화를 멈춘 뒤 16초 만에 합본 영상이 나왔다.
+
+```
+python ..\..\scripts\live_lesson.py D:\녹화
+python ..\..\scripts\live_lesson.py D:\녹화\오늘.mkv
+```
+
+1. 새 차시 폴더에 `slides_ko.pptx`만 넣고(있으면 `terms_ko.txt`도) 수업 전에 켠다. 뒤에는 녹화 파일이 생길 폴더나 녹화 파일의 이름을 적는다. 강의자료 번역과 모델 불러오기가 끝나면 "준비됐습니다"라고 나온다 (25초쯤 걸린다).
+2. 같은 컴퓨터에서 녹화를 시작하고 수업을 한다. 어디까지 만들었는지 1분마다 한 줄씩 나온다.
+3. 녹화를 멈춘다. 멈춘 것을 스스로 알아채고, 남은 것을 마저 해서 합본 영상을 만든다.
+
+지켜야 할 것:
+
+- **녹화는 mkv로 한다** (OBS: 설정 > 출력 > 녹화 형식). mkv는 쓰이는 도중에도 읽을 수 있다. mp4는 녹화가 끝나야 읽을 수 있어서, 끝난 뒤에 한꺼번에 처리하게 된다.
+- 녹화 화면의 크기와 구성은 1주 1차시와 같아야 한다 (1280x720, 아래 "새 차시 추가"의 `RECT`).
+- 수업 중에는 인터넷이 되어야 한다. 번역 요청이 실패하면 쉬었다가 다시 한다 (10초, 30초, 그 뒤로 1분마다 세 번).
+- 수업하는 동안 CPU를 많이 쓰는 다른 프로그램은 꺼 둔다. 다른 프로그램들이 CPU를 30~45% 쓰고 있을 때 2분짜리를 시험하니, 녹화가 끝난 뒤 61초가 걸렸다.
+
+| 옵션 | 뜻 |
+| --- | --- |
+| --video | 녹화가 끝난 뒤 차시 폴더에 둘 이름 (기본 lecture01.mp4) |
+| --device | 전사를 할 곳. auto(기본), cpu, cuda (전사 스크립트와 같다) |
+| --model, --translator, --voice | 음성 인식 모델, 번역 모델, 영어 음성의 목소리 |
+| --keep | 수업 중에 쓴 화면 조각과 소리를 지우지 않는다 |
+
+수업 중에 하는 일 (방법은 전체 실행의 단계들과 같고, 앞에서부터 조금씩 한다):
+
+| 무엇 | 언제 |
+| --- | --- |
+| 화면이 몇 페이지인지 보기 | 녹화 파일에 10초가 쌓일 때마다 |
+| 영문 화면, 짝 목록, 대응표 만들기 | 페이지가 처음 나왔을 때 한 번 (페이지마다 26~50초) |
+| 필기를 추적해 옮겨 그리기, 자막 입히기 | 그 페이지가 준비되면 이어서. 1분짜리 영상 조각으로 쌓아 둔다 |
+| 전사 | 18~30초마다, 말이 가장 오래 쉬는 곳에서 끊어서 |
+| 자막 번역, 읽을 문장, 영어 음성 | 말이 1분 모일 때마다 |
+| 조각을 이어 붙여 소리와 합치기 | 녹화가 끝난 뒤 |
+
+결과는 전체 실행과 같은 이름으로 남고, 녹화한 것도 `lecture01.mp4`로 옮겨 담는다. 그래서 번역이나 짝 목록을 고친 뒤에는 `run_all.py --from 단계`로 이어서 하면 된다.
+
+| 기록 | 내용 |
+| --- | --- |
+| work\live\progress.csv | 1분마다 어디까지 녹화됐고, 필기, 전사, 번역, 음성이 어디까지 됐는지 (초) |
+| work\live\summary.txt | 녹화가 끝난 뒤 무엇이 몇 초에 끝났는지 |
+| work\live\log.txt, pages\ | 화면에 나온 내용, 페이지마다 돌린 스크립트의 출력 |
+
+47분 강의(1주 1차시)를 실제 속도로 mkv에 옮겨 쓰면서 잰 것 (라이젠 7 7800X3D 8코어, 전사는 RTX 4060 Ti로):
+
+- 수업 중에는 녹화보다 전사가 18초, 필기가 19초, 번역이 51초, 음성이 82초 뒤에서 따라갔다 (평균. 가장 벌어졌을 때는 음성이 138초). CPU는 평균 20%, 가장 바쁠 때 71%를 썼다.
+- 녹화를 멈춘 뒤 3초에 전사, 5초에 필기, 7초에 번역, 8초에 자막, 15초에 음성, 16초에 소리와 합치기가 끝났다. 중간 결과를 정리하는 데 4초가 더 걸렸다.
+- 그래픽카드가 없어도 된다. 3분짜리를 두 배 속도로 흘려보내며 CPU로 전사해도 밀리지 않았고, 끝난 뒤 24초가 걸렸다 (이 시험은 번역 응답을 저장해 둔 것으로 대신했다).
+
+알아 둘 것:
+
+- 수업이 끝나기 직전에 처음 보는 페이지가 나오면, 그 페이지를 준비하는 시간만큼 더 걸린다. 끝나기 10초 전에 새 페이지가 나온 짧은 시험에서는 39초가 걸렸다.
+- 전사를 짧게 끊어서 하므로 한꺼번에 한 전사와 조금 다르다 (글자의 94%가 같다. 그래픽카드와 CPU의 차이와 비슷하다).
+- 중간에 꺼지면 이어서 하지 못한다. 녹화가 끝난 뒤 새 차시 폴더에서 전체 실행으로 만든다.
 
 ## 웹으로 실행
 
-브라우저에서 강의 영상과 한국어 강의자료를 올리면 위의 전체 실행을 돌리고, 진행 상태와 결과를 보여 주는 틀이다.
+브라우저에서 강의 영상과 한국어 강의자료를 올리면 위의 전체 실행을 돌리고, 진행 상태와 결과를 보여 주는 틀이다. 동시에 도는 단계는 함께 "실행 중"으로 보인다.
 차시 폴더가 아니라 프로젝트 폴더(`lecture-L10n`)에서 켠다.
 
 ```
@@ -220,7 +295,8 @@ API 키, 요금, 모델 내려받기가 필요 없고 1분쯤에 끝난다. 차�
 - 로그인. 기본으로 이 컴퓨터에서만 열린다. `--host 0.0.0.0`으로 열면 그 주소에 닿는 누구나 파일을 올리고 실행(API 요금)을 시킬 수 있다.
 - 번역, 화면 번역 사양(`screen_spec.json`), 짝 목록을 검토하고 고치는 화면. 지금은 파일을 직접 고친 뒤 명령줄에서 `run_all.py --from 단계`를 실행한다.
 - 슬라이드 영역(`RECT`) 지정. 화면 구성이 1주 1차시와 다른 영상은 올려도 맞지 않는다.
-- `--from`, `--only`, `--redo-api` 같은 다시 실행 옵션.
+- `--from`, `--only`, `--redo-api` 같은 다시 실행 옵션과 `--extra`.
+- 수업 중에 미리 만들기(`live_lesson.py`). 명령줄에서만 된다.
 - 같은 차시를 웹과 명령줄에서 동시에 돌리는 것을 막는 장치. 한쪽에서만 돌린다.
 
 ## 강의자료: 영어 번역
@@ -283,6 +359,7 @@ python ..\..\scripts\screen\make_spec.py --show-prompt
 | --redo | 이미 있는 페이지도 다시 만든다 (영문 강의자료를 고친 뒤) |
 | --ko, --en | 한국어·영문 강의자료 (기본 slides_ko.pptx, slides_en.pptx) |
 | --model, --effort | 모델 (기본 claude-opus-5-5), 생각하는 양 |
+| --at-once | 동시에 요청할 페이지 수 (기본 8) |
 | --show-prompt | API를 부르지 않고 보낼 그림과 요청문만 `work\spec`에 저장 |
 | --from-response 폴더 | API를 부르지 않고, 저장된 응답(page_XX.json)으로 다시 만든다 |
 
@@ -377,14 +454,15 @@ python ..\..\scripts\transcribe.py --terms terms_ko.txt
 | --start, --end | 처리할 구간(초). 빼면 영상 전체 |
 | --out subs\ko_test | 결과 파일 이름. 구간만 시험할 때 전체 결과를 덮어쓰지 않게 바꾼다 |
 | --model | large-v3-turbo(기본) 또는 large-v3(더 느림) |
-| --device cuda | NVIDIA 그래픽카드로 실행 (CUDA 설치 필요). 기본은 cpu |
+| --device | auto(기본): NVIDIA 그래픽카드를 쓸 수 있으면 쓰고, 없거나 메모리가 모자라면 CPU로 한다. cpu나 cuda로 정할 수도 있다 |
 
 결과는 `subs` 폴더에 생긴다.
 
 - `ko.json`: 구간별 문장과 단어별 시각, 인식 확신도. 시각은 모두 원본 영상 기준(초)
 - `ko.srt`: 한국어 자막. 영상 재생기에 끌어다 놓으면 말과 자막이 맞는지 볼 수 있다
 
-47분 영상을 CPU 2코어에서 전사하는 데 22분이 걸렸다. 잘못 받아쓴 단어가 남으므로 번역 전에 확인이 필요하다.
+47분 영상을 전사하는 데 그래픽카드(RTX 4060 Ti)로 1분 12초, CPU 8코어로 8분 23초, CPU 2코어로 22분이 걸렸다. 그래픽카드를 쓰는 데 필요한 것은 위의 "준비"에 있다.
+그래픽카드와 CPU의 전사는 조금 다르다 (글자의 95%가 같다). 잘못 받아쓴 단어가 남으므로 번역 전에 확인이 필요하다.
 
 ## 자막: 영어 번역
 
@@ -404,6 +482,7 @@ python ..\..\scripts\translate_subs.py
 | --effort | low, medium, high. 모델이 생각하는 양 |
 | --show-prompt | API를 부르지 않고 보낼 내용만 출력 |
 | --redo | 이미 번역된 문장도 다시 번역. 빼면 번역이 끝난 문장은 건너뛴다 |
+| --at-once | 20문장씩 묶은 요청을 동시에 몇 개 보낼지 (기본 12) |
 
 결과는 `subs` 폴더에 생긴다.
 
@@ -435,6 +514,7 @@ python ..\..\scripts\burn_subs.py --subs subs\en.srt --video runs\rt_prepared\ou
 python ..\..\scripts\speech_text.py
 python ..\..\scripts\dub.py --end 200 --out out\check_en_dub.mp4
 python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
+python ..\..\scripts\dub.py --sound-only --bg 0.15
 ```
 
 | 스크립트 | 하는 일 | 결과 |
@@ -451,10 +531,12 @@ python ..\..\scripts\dub.py --video out\out_en_subs.mp4 --out out\out_en_dub.mp4
 | --start, --end | 처리할 구간(초). 빼면 영상 전체 |
 | --voice | 목소리 이름 (기본 am_michael) |
 | --bg 0.15 | 원래 소리를 작게 깔아 둔다 (기본 0: 영어 음성만) |
+| --sound-only | 영상에 입히지 않고 소리 파일만 만든다: `dub\en.m4a`, --bg를 주면 `dub\en_bg.m4a`도. 전체 실행은 이렇게 만들고 `merge_all.py`로 합친다 |
+| --workers | 동시에 합성할 문장 수 (기본: 이 컴퓨터가 동시에 돌릴 수 있는 만큼) |
 
 처음 실행할 때 음성 합성 모델(약 350MB)을 사용자 폴더의 `.cache\kokoro-onnx`에 내려받는다.
 합성한 문장은 `work\dub`에 남아, 다시 실행하면 이미 만든 문장은 다시 합성하지 않는다.
-47분 영상(영어 음성 30분)을 CPU 2코어에서 합성하는 데 29분이 걸렸다.
+47분 영상(영어 음성 32분)을 합성하는 데 8코어에서 다른 단계와 함께 돌면서 6분 13초, CPU 2코어로 29분이 걸렸다. 여러 문장을 동시에 합성해도 놓이는 시각과 속도는 하나씩 만들 때와 같다.
 
 ## 필기: 이벤트 표 만들기
 
@@ -472,6 +554,9 @@ python ..\..\scripts\ink_events.py --start 15 --end 120 --out ink_p2
 | --start, --end | 처리할 구간(초). 빼면 영상 전체 |
 | --out | 결과 폴더 (기본 ink). 구간만 시험할 때 전체 결과를 덮어쓰지 않게 바꾼다 |
 | --pages-ko, --pages-en, --lines | 기준 화면, 영문 화면, 글자 줄 위치 폴더 (기본 pages_ko, prepared_en, work\lines) |
+| --no-speech | 전사와 번역을 기다리지 않고 추적만 한다. `events.csv`는 만들지 않는다 |
+| --table-only | 추적은 하지 않고, `events.json`에 그때의 발화를 붙여 `events.csv`만 다시 만든다 |
+| --workers | 동시에 처리할 개수 (기본: 이 컴퓨터의 코어 수). 페이지마다 따로 추적하므로 결과는 차례로 한 것과 같다 |
 
 결과는 `ink` 폴더에 생긴다.
 
@@ -497,7 +582,7 @@ python ..\..\scripts\ink_events.py --start 15 --end 120 --out ink_p2
 - 표지처럼 파란 배경인 페이지는 색으로 필기를 가려낼 수 없어 건너뛴다.
 - 필기가 검은 글자를 지나는 곳은 파랗게 보이지 않아 획이 끊겨 보인다. 0.3초 안에 24픽셀 안쪽에서 이어진 조각은 한 획으로 묶는다.
 
-47분 영상을 CPU 2코어에서 처리하는 데 4분이 걸렸다.
+47분 영상을 처리하는 데 8코어로 1분 43초, CPU 2코어로 4분이 걸렸다.
 
 ## 필기: 짝 목록 만들기
 
@@ -515,6 +600,7 @@ python ..\..\scripts\screen\make_pairs.py page_07 page_08
 | --redo | 이미 있는 페이지도 다시 만든다 |
 | --model | claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5(기본) |
 | --effort | low, medium, high. 모델이 생각하는 양 |
+| --at-once | 동시에 요청할 페이지 수 (기본 8) |
 | --show-prompt | API를 부르지 않고 보낼 그림과 요청문만 `work\pairs`에 저장 |
 
 받은 응답은 화면과 맞춰 본다. 줄 수와 단어가 화면과 맞는지, 짝의 글자가 화면 글자에 실제로 있는지 확인하고, 안 맞는 것이 있으면 한 번 다시 요청한다.
@@ -575,6 +661,7 @@ python ..\..\scripts\move_ink.py --delay 4 --pairs-live
 | --pairs-log | --pairs-live에서 응답 시간을 읽을 `make_pairs.py` 기록 폴더 (기본 work\pairs) |
 | --pairs-sec | --pairs-live에서 기록이 없는 페이지의 응답 시간(초). 기본은 기록 중 가장 긴 값 |
 | --align-live | --pairs-live에서 수업 중에 받은 짝으로 만든 대응표 폴더. 빼면 `align`의 대응표를 그대로 쓴다 |
+| --workers | 영상을 1분씩 나눠 동시에 그릴 개수 (기본: 이 컴퓨터의 코어 수). 비교 영상과 --pairs-live는 나누지 않는다 |
 | --out | 결과 영상 (기본 out\out_en_ink.mp4, --compare이면 out\compare_ink.mp4) |
 
 옮기는 방법:
@@ -587,6 +674,7 @@ python ..\..\scripts\move_ink.py --delay 4 --pairs-live
 
 실시간 조건: 획이 어디로 갈지는 그 획이 끝나고 0.8초가 지나야 정해진다(`events.json`의 `decided`). 그 전에는 제자리에 그리고, 정해지면 옮긴다.
 `--delay`만큼 화면을 늦춰 내보내면 그 사이에 정해진 획은 처음부터 영어 자리에 그려진다. `out\move_ink_report.csv`에 획마다 제자리에 보인 시간이 남는다.
+47분 영상을 8코어에서 그리는 데 1분 45초가 걸렸다. 나눠서 그려도 한 번에 그린 것과 같은 화면이 나온다.
 
 짝 목록을 수업 중에 만드는 경우(`--pairs-live`): 영문 화면은 미리 만들어 두고, 짝 목록은 페이지가 처음 뜬 순간 요청한다고 본다.
 응답이 오고 대응표가 만들어질 때까지 그 페이지의 필기는 제자리에 그리고, 준비되면 옮긴다. 다시 본 페이지는 만들어 둔 것을 바로 쓴다.
@@ -645,19 +733,22 @@ python ..\..\scripts\realtime_ink.py --pairs replay --pairs-log work\pairs_live
 ## 합본: 필기 + 자막 + 음성
 
 필기를 옮긴 영문 화면 영상(`move_ink.py` 결과)에 영어 자막과 영어 음성을 입혀 한 영상으로 만든다.
-전사, 번역, 음성 합성은 다시 하지 않는다. 자막은 `subs\en.srt`를 입히고, 소리는 `dub.py`가 만든 영상에서 그대로 가져온다.
+전사, 번역, 음성 합성은 다시 하지 않는다. 자막은 `subs\en.srt`를 입히고, 소리는 `dub.py --sound-only`가 만든 파일을 그대로 넣는다.
 
 ```
 python ..\..\scripts\merge_all.py
 python ..\..\scripts\merge_all.py --start 980 --end 1086 --out-dir out\check
 python ..\..\scripts\merge_all.py --video out\out_en_ink_live.mp4
+python ..\..\scripts\merge_all.py --with-subs out\out_en_ink_subs.mp4
 ```
 
 | 옵션 | 뜻 |
 | --- | --- |
 | --video | 필기를 옮긴 영문 화면 영상 (기본 out\out_en_ink.mp4). 결과 이름은 이 이름 뒤에 붙는다 |
 | --subs | 영어 자막 (기본 subs\en.srt) |
-| --dub, --dub-bg | 소리를 가져올 영상 (기본 out\out_en_dub.mp4, out\out_en_dub_bg.mp4). --dub-bg 영상이 없으면 그 결과는 건너뛴다 |
+| --with-subs | 자막을 이미 입힌 영상. 주면 자막은 입히지 않고 소리만 바꾼다 (전체 실행이 쓰는 방법) |
+| --dub, --dub-bg | 소리를 가져올 파일 (기본 dub\en.m4a, dub\en_bg.m4a. 예전 방식으로 만든 out\out_en_dub.mp4, out\out_en_dub_bg.mp4가 더 나중 것이면 그쪽). --dub-bg 파일이 없으면 그 결과는 건너뛴다 |
+| --name | 결과 이름의 앞부분 (기본: --video의 이름) |
 | --out-dir | 결과를 둘 폴더 (기본 out) |
 | --start, --end | 처리할 구간(초). 빼면 영상 전체 |
 
@@ -674,6 +765,7 @@ python ..\..\scripts\merge_all.py --video out\out_en_ink_live.mp4
 ## 새 차시 추가
 
 `lessons/` 아래에 폴더를 만들고 `lecture01.mp4`와 `slides_ko.pptx`를 넣은 뒤 `run_all.py`를 실행한다. 웹의 "새 차시"로 올려도 같은 폴더가 생긴다.
+수업을 하면서 만들려면 `slides_ko.pptx`만 넣은 폴더에서 수업 전에 `live_lesson.py`를 켠다.
 강의자료 없이 하려면 `ko/`(슬라이드 그림)와 `screen_spec.json`을 직접 준비한다. 1번을 하려면 `en/`도 넣는다.
 폴더와 파일 경로에는 한글을 쓰지 않는다. (ffmpeg와 OpenCV가 한글 경로에서 오류를 낸다. 슬라이드 이미지 파일 이름은 한글이어도 된다.)
 

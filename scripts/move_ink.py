@@ -23,6 +23,9 @@
 실시간 조건: 획의 대상이 정해진 시각(events.json의 decided) 전에는 그 획이 어디로 갈지 모르므로 제자리에 그리고, 정해지면 옮긴다.
     --delay 초만큼 학생 화면을 늦춰 내보내면, 그 사이에 대상이 정해진 획은 처음부터 영어 자리에 그려진다.
 
+빠르게 만들기: 영상을 1분씩 나눠 --workers개씩 동시에 그린 뒤 이어 붙인다. 프레임마다 그 시각의 화면과 필기 이벤트 표만 보고 그리므로,
+    나눠서 그려도 한 번에 그린 것과 같다. (비교 영상, 비교 그림, --pairs-live는 나누지 않고 차례로 그린다)
+
 짝 목록을 수업 중에 만드는 경우 (--pairs-live): 영문 화면은 미리 만들어 두고, 짝 목록(make_pairs.py)은 페이지가 처음 뜬 순간 요청한다고 본다.
     응답이 오고 대응표가 만들어질 때까지 그 페이지의 필기는 제자리에 그리고, 준비되면 옮긴다. 다시 본 페이지는 만들어 둔 것을 바로 쓴다.
     이 스크립트는 API를 부르지 않는다. make_pairs.py를 실행했을 때 기록된 응답 시간(--pairs-log 폴더의 page_XX.json의 seconds)을 쓰고,
@@ -36,8 +39,10 @@ import base64
 import csv
 import json
 import re
+import shutil
 import subprocess
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -46,12 +51,16 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent / "screen"))
 import align_phrases   # noqa: E402
 
+from frames import WORKERS, cut_video, one_core, read_frames, video_info   # noqa: E402
+
 RECT = (376, 108, 893, 502)   # 영상 안 슬라이드 사각형: x, y, 너비, 높이
 CAP = 8                       # 구의 양 끝에서 이만큼은 늘이거나 줄이지 않는다 (동그라미 옆선 보존)
 PAD = 10                      # 구의 양 끝 밖으로 나간 필기는 이만큼까지만 함께 옮긴다
 MOVE_KINDS = ("ko", "mixed")  # ink_events.py의 분류 중 옮길 대상
 PEN = (201, 92, 43)           # 펜 색(BGR). 영상에서 필기 색을 재면 그 값으로 바꾼다
 BRIDGE = 7                    # 필기가 검은 글자를 지나며 끊긴 틈을 이 크기까지 이어서 뼈대를 만든다
+SEEN = 4                      # 지금까지 그려진 부분을 이만큼 넓혀서, 글자에 가려 끊긴 틈을 잇는다
+PART_SEC = 60                 # 나눠 그릴 때 구간 하나의 길이(초)
 PAIRS_LOCAL_SEC = 1.0         # 짝 목록을 받은 뒤 대응표를 만드는 시간(초). align_phrases.py 한 페이지 실측 0.8초 이하
 
 
@@ -161,16 +170,21 @@ def plan_stroke(e, pairs, size):
             part = parts[n]
             rows = np.nonzero(part[:, max(0, s["sx0"]):max(0, s["sx1"])].any(axis=1))[0]
             if len(rows):
-                segs.append(dict(s, part=part, ry0=int(rows[0]), ry1=int(rows[-1]) + 1))
+                ry0, ry1 = int(rows[0]), int(rows[-1]) + 1
+                segs.append(dict(s, part=part[ry0:ry1, max(0, s["sx0"]):max(0, min(W, s["sx1"]))].copy(), ry0=ry0, ry1=ry1))
+    # 마스크는 획이 있는 범위만 잘라 둔다: ((y0, y1, x0, x1), 마스크). 그 밖은 모두 0이다
+    def cut(mask, margin):
+        b = max(0, y0 - margin), min(H, y1 + margin), max(0, x0 - margin), min(W, x1 + margin)
+        return b, mask[b[0]:b[1], b[2]:b[3]].copy()
     return {"id": e["id"], "t0": e["t0"], "decided": e["decided"], "erased": e["erased"], "segs": segs, "units": len(units),
-            "own": cv2.dilate(full, np.ones((3, 3), np.uint8)) > 0,       # 이 획의 픽셀 (가장자리 포함)
-            "near": cv2.dilate(full, np.ones((5, 5), np.uint8)) > 0,      # 제자리 그림에서 지울 범위
+            "own": cut(cv2.dilate(full, np.ones((3, 3), np.uint8)), 1 + SEEN),   # 이 획의 픽셀 (가장자리 포함). 뒤에 SEEN픽셀 넓혀 쓸 자리까지
+            "near": cut(cv2.dilate(full, np.ones((5, 5), np.uint8)) > 0, 2),     # 제자리 그림에서 지울 범위
             "width": m.sum() / max(1, len(X))}                            # 펜 굵기 = 넓이 / 뼈대 길이
 
 
 class PageInk:
     def __init__(self, no, ko, en, align, events, align_live=None):
-        self.no, self.en = no, en.astype(np.float32)
+        self.no, self.en, self.en8 = no, en.astype(np.float32), en
         self.blue = cv2.dilate(blue_mask(ko), np.ones((7, 7), np.uint8))
         # 남색 제목 글자는 압축 잡음으로 파랗게 깜빡이므로 필기로 보지 않는다 (ink_events.py와 같은 기준)
         navy = cv2.inRange(cv2.cvtColor(ko, cv2.COLOR_BGR2HSV), (95, 50, 40), (140, 255, 255))
@@ -207,23 +221,29 @@ class PageInk:
         ready = self.ready if live else 0.0
         moved = [p for p in (self.live_plans if live else self.plans)
                  if move and max(p["decided"], ready) <= t + delay and p["t0"] - 0.5 <= t and (p["erased"] is None or t <= p["erased"] + 0.5)]
-        keep = a
+        keep, ma = a, None
         if moved:
-            gone = np.zeros(a.shape, bool)
-            for p in moved: gone |= p["near"]
-            keep = np.where(gone, 0.0, a).astype(np.float32)
-        out = self.en * (1 - keep[..., None]) + crop.astype(np.float32) * keep[..., None]
-        if moved:
+            keep = a.copy()
+            for p in moved:
+                (y0, y1, x0, x1), near = p["near"]
+                keep[y0:y1, x0:x1][near] = 0.0
             ink = (a > 0.5).astype(np.uint8)
-            k9 = np.ones((9, 9), np.uint8)
+            k9 = np.ones((2 * SEEN + 1, 2 * SEEN + 1), np.uint8)
             mb = np.zeros(a.shape, np.uint8)         # 옮긴 뼈대
             for p in moved:
-                seen = cv2.dilate(ink * p["own"], k9)   # 지금까지 그려진 부분 (글자에 가려 끊긴 틈은 이어 준다)
+                (oy0, oy1, ox0, ox1), own = p["own"]
+                drawn = ink[oy0:oy1, ox0:ox1] * own
+                if not drawn.any(): continue
+                seen = cv2.dilate(drawn, k9)         # 지금까지 그려진 부분 (글자에 가려 끊긴 틈은 이어 준다)
                 for s in p["segs"]:
                     sx0, sx1 = max(0, s["sx0"]), min(W, s["sx1"])
                     if sx1 <= sx0: continue
-                    src = (s["part"][s["ry0"]:s["ry1"], sx0:sx1] & seen[s["ry0"]:s["ry1"], sx0:sx1]).astype(np.float32)
-                    if not src.any(): continue
+                    ya, yb, xa, xb = max(s["ry0"], oy0), min(s["ry1"], oy1), max(sx0, ox0), min(sx1, ox1)
+                    if yb <= ya or xb <= xa: continue
+                    both = s["part"][ya - s["ry0"]:yb - s["ry0"], xa - sx0:xb - sx0] & seen[ya - oy0:yb - oy0, xa - ox0:xb - ox0]
+                    if not both.any(): continue
+                    src = np.zeros(s["part"].shape, np.float32)
+                    src[ya - s["ry0"]:yb - s["ry0"], xa - sx0:xb - sx0] = both
                     wd = s["dx1"] - s["dx0"]
                     if (sx0, sx1) != (s["sx0"], s["sx1"]):     # 화면 밖으로 잘린 만큼 옮길 폭도 줄인다
                         wd = max(1, int(round(wd * (sx1 - sx0) / (s["sx1"] - s["sx0"]))))
@@ -236,8 +256,17 @@ class PageInk:
             # 뼈대를 원래 펜 굵기로 다시 그린다
             mb = cv2.dilate(mb, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (self.pen_w, self.pen_w)))
             ma = cv2.GaussianBlur(mb * 255, (3, 3), 0).astype(np.float32) / 255.0
-            out = out * (1 - ma[..., None]) + np.array(PEN, np.float32) * ma[..., None]
-        return np.clip(out, 0, 255).astype(np.uint8)
+        # 필기가 있는 픽셀만 섞는다. 나머지는 영문 화면 그대로다
+        out = self.en8.copy()
+        at = np.flatnonzero(keep > 0 if ma is None else (keep > 0) | (ma > 0))
+        if len(at):
+            k = keep.reshape(-1)[at][:, None]
+            px = self.en.reshape(-1, 3)[at] * (1 - k) + np.ascontiguousarray(crop).reshape(-1, 3)[at].astype(np.float32) * k
+            if ma is not None:
+                m = ma.reshape(-1)[at][:, None]
+                px = px * (1 - m) + np.array(PEN, np.float32) * m
+            out.reshape(-1, 3)[at] = np.clip(px, 0, 255).astype(np.uint8)
+        return out
 
 
 def pairs_status(pg, t, delay):
@@ -255,8 +284,169 @@ def labeled(img, text):
     return np.vstack([bar, img])
 
 
-def main():
+# ---------- 구간으로 나눠 동시에 그리기 ----------
+
+def page_at(pages, visits, t):
+    """그 시각에 떠 있는 페이지. 모르는 화면이거나 영문 화면이 없는 페이지면 None."""
+    return pages.get(next((v["page"] for v in visits if v["start"] <= t < (v["end"] or 1e9)), None))
+
+
+def pen_color(pg, crop):
+    """이 화면의 필기 색 (선의 가운데 픽셀만). 필기가 적으면 None."""
+    core = cv2.erode(blue_mask(crop) & cv2.bitwise_not(pg.blue), np.ones((3, 3), np.uint8)) > 0
+    return tuple(float(v) for v in np.median(crop[core], axis=0)) if core.sum() > 150 else None
+
+
+def measure_pen(video, pages, visits, start, end):
+    """영상에서 필기가 처음 충분히 보이는 화면을 찾아 펜 색을 잰다: (그 시각, 색). 필기가 없으면 (None, None)."""
+    x, y, w, h = RECT
+    for t, frame in read_frames(video, start, end):
+        pg = page_at(pages, visits, t)
+        color = pen_color(pg, frame[y:y + h, x:x + w]) if pg is not None else None
+        if color is not None:
+            return t, color
+    return None, None
+
+
+_shared = {}   # 구간을 그리는 프로세스마다 한 번 받아 두는 것 (영상 이름, 페이지, 방문 기록, 펜 색)
+
+
+def start_worker(shared):
+    one_core()
+    _shared.update(shared)
+
+
+def draw_part(job):
+    """한 구간을 그려 영상 조각 하나로 만든다. 돌려주는 값: (첫 프레임 시각, 프레임 수). 프레임이 없는 구간이면 (None, 0)."""
     global PEN
+    start, end, path = job
+    g = _shared
+    x, y, w, h = RECT
+    enc, first_t, count, plain = None, None, 0, PEN
+    for t, frame in read_frames(g["video"], start, end):
+        if enc is None:
+            first_t = t
+            enc = subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{frame.shape[1]}x{frame.shape[0]}",
+                                    "-r", str(g["fps"]), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                                    "-threads", "2", path], stdin=subprocess.PIPE)
+        pg = page_at(g["pages"], g["visits"], t)
+        if pg is not None:                       # 어느 페이지인지 모르는 프레임, 영문 화면이 없는 페이지는 원본 그대로
+            PEN = g["pen"] if g["pen_t"] is not None and t >= g["pen_t"] else plain
+            crop = frame[y:y + h, x:x + w]
+            frame[y:y + h, x:x + w] = pg.compose(crop, pg.alpha(crop), t, g["delay"])
+        enc.stdin.write(frame.data)
+        count += 1
+    PEN = plain
+    if enc is not None:
+        enc.stdin.close()
+        if enc.wait() != 0:
+            raise RuntimeError(f"영상 조각을 만들지 못했습니다: {path}")
+    return first_t, count
+
+
+def draw_all(args, pages, visits, out_path):
+    """영상을 PART_SEC초씩 나눠 동시에 그리고 이어 붙인다. 돌려주는 값: (첫 프레임 시각, 프레임 수, 초당 프레임 수)"""
+    fps, length, _, _ = video_info(args.video)
+    pen_t, pen = measure_pen(args.video, pages, visits, args.start, args.end)
+    parts = Path("work") / f"parts_{out_path.stem}"
+    shutil.rmtree(parts, ignore_errors=True)     # 지난 실행이 중간에 멈춰 남은 조각
+    parts.mkdir(parents=True)
+    jobs = [(a, b, str(parts / f"{n:04d}.mp4")) for n, (a, b) in enumerate(cut_video(args.start, args.end, length, fps, PART_SEC))]
+    shared = {"video": args.video, "fps": fps, "pages": pages, "visits": visits, "delay": args.delay, "pen": pen, "pen_t": pen_t}
+    first_t, count, made = None, 0, []
+    with ProcessPoolExecutor(min(args.workers, len(jobs)), initializer=start_worker, initargs=(shared,)) as pool:
+        for n, ((_, _, path), (t, c)) in enumerate(zip(jobs, pool.map(draw_part, jobs)), 1):
+            if c:
+                if first_t is None: first_t = t
+                count += c; made.append(path)
+            print(f"  {n} / {len(jobs)} 구간", flush=True)
+    if not count:
+        raise SystemExit("처리한 프레임이 없습니다. --start, --end 값을 확인하세요.")
+    names = parts / "list.txt"
+    names.write_text("".join(f"file '{Path(q).name}'\n" for q in made), encoding="utf-8")
+    cmd = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(names)]
+    cmd += ["-ss", f"{first_t:.3f}", "-t", f"{count / fps:.3f}", "-i", args.video, "-map", "0:v", "-map", "1:a?", "-c:v", "copy"]
+    whole = args.start == 0 and args.end is None
+    cmd += ["-c:a", "copy"] if whole else ["-c:a", "aac", "-b:a", "160k"]   # 전체면 원래 강의 소리를 그대로 옮긴다
+    subprocess.run(cmd + [str(out_path)], check=True)
+    shutil.rmtree(parts, ignore_errors=True)
+    return first_t, count, fps
+
+
+def draw_in_order(args, pages, visits, out_path, tag):
+    """영상을 앞에서부터 한 프레임씩 그린다 (비교 영상, 비교 그림, --pairs-live). 돌려주는 값: (첫 프레임 시각, 프레임 수, 초당 프레임 수)"""
+    global PEN
+    cmp_delay, live = args.compare, args.pairs_live
+    cap = cv2.VideoCapture(args.video)
+    if not cap.isOpened():
+        raise SystemExit(f"영상을 열지 못했습니다: {args.video}")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    if args.start > 0:
+        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, args.start - 2) * 1000)
+    x, y, w, h = RECT
+    tmp = str(out_path.with_suffix("")) + "_video_only.mp4"
+    out_size = (2 * w, 2 * (h + 26)) if cmp_delay is not None else size
+    writer = cv2.VideoWriter(tmp, cv2.VideoWriter_fourcc(*"mp4v"), fps, out_size)
+    stills = sorted(float(v) for v in args.stills.split(",") if v.strip())
+    still_delay = cmp_delay if cmp_delay is not None else (args.delay or 4.0)
+    first_t, count, pen_done = None, 0, False
+
+    def panels(crop, pg, a, t, d):
+        if live:   # 아래 두 화면: 짝을 수업 전에 만들어 둔 경우 / 수업 중에 만드는 경우
+            st = pairs_status(pg, t, d)
+            return [labeled(crop, "original (Korean screen)"),
+                    labeled(pg.compose(crop, a, t, 0, move=False), "English screen, ink kept in place"),
+                    labeled(pg.compose(crop, a, t, d), f"ink moved, pairs prepared before class ({d:g} s screen delay)"),
+                    labeled(pg.compose(crop, a, t, d, live=True), f"ink moved, pairs made in class ({d:g} s screen delay)" + (f" | {st}" if st else ""))]
+        return [labeled(crop, "original (Korean screen)"),
+                labeled(pg.compose(crop, a, t, 0, move=False), "English screen, ink kept in place"),
+                labeled(pg.compose(crop, a, t, 0), "English screen, ink moved (no delay)"),
+                labeled(pg.compose(crop, a, t, d), f"English screen, ink moved ({d:g} s screen delay)")]
+
+    while cap.grab():
+        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        if t + 1e-3 < args.start: continue
+        if args.end is not None and t >= args.end: break
+        ok, frame = cap.retrieve()
+        if not ok: break
+        if first_t is None: first_t = t
+        crop = frame[y:y + h, x:x + w]
+        pg = page_at(pages, visits, t)
+        if pg is None:                       # 어느 페이지인지 모르는 프레임, 영문 화면이 없는 페이지는 원본 그대로
+            img4 = [labeled(crop, "original (Korean screen)")] * 4 if cmp_delay is not None or stills else None
+        else:
+            a = pg.alpha(crop)
+            if not pen_done:                                 # 펜 색을 영상에서 잰다 (선의 가운데 픽셀만)
+                color = pen_color(pg, crop)
+                if color is not None:
+                    PEN = color; pen_done = True
+            img4 = panels(crop, pg, a, t, still_delay) if cmp_delay is not None or (stills and t >= stills[0]) else None
+            if cmp_delay is None:
+                frame[y:y + h, x:x + w] = pg.compose(crop, a, t, args.delay, live=live)
+                if live and pairs_status(pg, t, args.delay):   # 슬라이드 위 빈 띠에 짝 목록의 상태를 적는다
+                    cv2.putText(frame, pairs_status(pg, t, args.delay), (x + 2, y - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (210, 210, 210), 1, cv2.LINE_AA)
+        if stills and t >= stills[0] and img4 is not None:
+            grid = np.vstack([np.hstack(img4[:2]), np.hstack(img4[2:])])
+            name = out_path.parent / f"ink_still{tag}_{int(stills[0]) // 60:02d}{int(stills[0]) % 60:02d}.jpg"
+            cv2.imencode(".jpg", grid, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tofile(str(name))
+            print(f"  비교 그림 → {name}")
+            stills.pop(0)
+        if cmp_delay is not None:
+            writer.write(np.vstack([np.hstack(img4[:2]), np.hstack(img4[2:])]))
+        else:
+            writer.write(frame)
+        count += 1
+    cap.release(); writer.release()
+    if count == 0:
+        raise SystemExit("처리한 프레임이 없습니다. --start, --end 값을 확인하세요.")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", tmp, "-ss", f"{first_t:.3f}", "-t", f"{count / fps:.3f}", "-i", args.video,
+                    "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", str(out_path)], check=True)
+    Path(tmp).unlink(missing_ok=True)
+    return first_t, count, fps
+
+
+def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", default="lecture01.mp4")
     ap.add_argument("--pages-ko", default="pages_ko"); ap.add_argument("--pages-en", default="prepared_en")
@@ -269,6 +459,7 @@ def main():
     ap.add_argument("--pairs-log", default="work/pairs", help="--pairs-live: make_pairs.py가 남긴 기록 폴더 (page_XX.json의 seconds를 응답 시간으로 쓴다)")
     ap.add_argument("--pairs-sec", type=float, default=None, help="--pairs-live: 기록이 없는 페이지의 응답 시간(초). 기본: 기록 중 가장 긴 값")
     ap.add_argument("--align-live", default=None, help="--pairs-live: 수업 중에 받은 짝으로 만든 대응표 폴더. 빼면 --align과 같은 대응표를 쓴다")
+    ap.add_argument("--workers", type=int, default=WORKERS, help=f"영상을 나눠 동시에 그릴 개수 (기본: 이 컴퓨터의 코어 수 {WORKERS})")
     ap.add_argument("--out", default=None, help="결과 영상 (기본 out/out_en_ink.mp4, --compare이면 out/compare_ink.mp4. --pairs-live이면 이름 끝에 _live)")
     args = ap.parse_args()
 
@@ -304,74 +495,15 @@ def main():
             pg.ready = pg.enter + pg.wait
             print(f"  {no}페이지: {pg.enter:.1f}초 → {pg.ready:.1f}초 ({pg.wait:.1f}초" + ("" if no in secs else ", 기록이 없어 가정한 값") + ")")
 
-    cap = cv2.VideoCapture(args.video)
-    if not cap.isOpened():
-        raise SystemExit(f"영상을 열지 못했습니다: {args.video}")
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
-    if args.start > 0:
-        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, args.start - 2) * 1000)
-    x, y, w, h = RECT
     cmp_delay = args.compare
     tag = "_live" if live else ""
     out_path = Path(args.out or (f"out/compare_ink{tag}.mp4" if cmp_delay is not None else f"out/out_en_ink{tag}.mp4"))
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = str(out_path.with_suffix("")) + "_video_only.mp4"
-    out_size = (2 * w, 2 * (h + 26)) if cmp_delay is not None else size
-    writer = cv2.VideoWriter(tmp, cv2.VideoWriter_fourcc(*"mp4v"), fps, out_size)
-    stills = sorted(float(v) for v in args.stills.split(",") if v.strip())
-    still_delay = cmp_delay if cmp_delay is not None else (args.delay or 4.0)
-    first_t, count, pen_done = None, 0, False
-
-    def panels(crop, pg, a, t, d):
-        if live:   # 아래 두 화면: 짝을 수업 전에 만들어 둔 경우 / 수업 중에 만드는 경우
-            st = pairs_status(pg, t, d)
-            return [labeled(crop, "original (Korean screen)"),
-                    labeled(pg.compose(crop, a, t, 0, move=False), "English screen, ink kept in place"),
-                    labeled(pg.compose(crop, a, t, d), f"ink moved, pairs prepared before class ({d:g} s screen delay)"),
-                    labeled(pg.compose(crop, a, t, d, live=True), f"ink moved, pairs made in class ({d:g} s screen delay)" + (f" | {st}" if st else ""))]
-        return [labeled(crop, "original (Korean screen)"),
-                labeled(pg.compose(crop, a, t, 0, move=False), "English screen, ink kept in place"),
-                labeled(pg.compose(crop, a, t, 0), "English screen, ink moved (no delay)"),
-                labeled(pg.compose(crop, a, t, d), f"English screen, ink moved ({d:g} s screen delay)")]
-
-    while cap.grab():
-        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
-        if t + 1e-3 < args.start: continue
-        if args.end is not None and t >= args.end: break
-        ok, frame = cap.retrieve()
-        if not ok: break
-        if first_t is None: first_t = t
-        crop = frame[y:y + h, x:x + w]
-        no = next((v["page"] for v in visits if v["start"] <= t < (v["end"] or 1e9)), None)
-        pg = pages.get(no)
-        if pg is None:                       # 어느 페이지인지 모르는 프레임, 영문 화면이 없는 페이지는 원본 그대로
-            img4 = [labeled(crop, "original (Korean screen)")] * 4 if cmp_delay is not None or stills else None
-        else:
-            a = pg.alpha(crop)
-            if not pen_done:                                 # 펜 색을 영상에서 잰다 (선의 가운데 픽셀만)
-                core = cv2.erode(blue_mask(crop) & cv2.bitwise_not(pg.blue), np.ones((3, 3), np.uint8)) > 0
-                if core.sum() > 150:
-                    PEN = tuple(float(v) for v in np.median(crop[core], axis=0)); pen_done = True
-            img4 = panels(crop, pg, a, t, still_delay) if cmp_delay is not None or (stills and t >= stills[0]) else None
-            if cmp_delay is None:
-                frame[y:y + h, x:x + w] = pg.compose(crop, a, t, args.delay, live=live)
-                if live and pairs_status(pg, t, args.delay):   # 슬라이드 위 빈 띠에 짝 목록의 상태를 적는다
-                    cv2.putText(frame, pairs_status(pg, t, args.delay), (x + 2, y - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (210, 210, 210), 1, cv2.LINE_AA)
-        if stills and t >= stills[0] and img4 is not None:
-            grid = np.vstack([np.hstack(img4[:2]), np.hstack(img4[2:])])
-            name = out_path.parent / f"ink_still{tag}_{int(stills[0]) // 60:02d}{int(stills[0]) % 60:02d}.jpg"
-            cv2.imencode(".jpg", grid, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tofile(str(name))
-            print(f"  비교 그림 → {name}")
-            stills.pop(0)
-        if cmp_delay is not None:
-            writer.write(np.vstack([np.hstack(img4[:2]), np.hstack(img4[2:])]))
-        else:
-            writer.write(frame)
-        count += 1
-    cap.release(); writer.release()
-    if count == 0:
-        raise SystemExit("처리한 프레임이 없습니다. --start, --end 값을 확인하세요.")
+    # 보통 영상은 나눠서 동시에 그리고, 비교 영상과 비교 그림, 수업 중에 받은 짝을 쓰는 영상은 차례로 그린다
+    if cmp_delay is None and not args.stills and not live:
+        first_t, count, fps = draw_all(args, pages, visits, out_path)
+    else:
+        first_t, count, fps = draw_in_order(args, pages, visits, out_path, tag)
     t_end = first_t + count / fps
 
     # 획마다 언제 옮겨졌는지
@@ -397,10 +529,6 @@ def main():
             never = ~first & (t0s + wait - d >= gone)      # 옮길 수 있게 되기 전에 지워진 획
             print(f"  화면 {d:g}초 지연: {int(first.sum())}개가 처음부터 영어 자리에 그려지고, {int((~first & ~never).sum())}개는 제자리에 보였다가 옮겨짐"
                   + (f", {int(never.sum())}개는 옮겨지기 전에 지워짐" if never.any() else ""))
-
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", tmp, "-ss", f"{first_t:.3f}", "-t", f"{count / fps:.3f}", "-i", args.video,
-                    "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", str(out_path)], check=True)
-    Path(tmp).unlink(missing_ok=True)
     print(f"완료 → {out_path}, {rep}")
 
 

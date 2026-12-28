@@ -12,10 +12,13 @@
 import argparse
 import csv
 import re
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+from frames import WORKERS, one_core, open_video, read_times, video_info
 
 # 영상(1280x720) 안에서 슬라이드가 차지하는 사각형: x, y, 너비, 높이
 RECT = (376, 108, 893, 502)
@@ -26,6 +29,8 @@ MIN_SCORE = 0.60
 MIN_MARGIN = 0.15
 # 이보다 짧은 구간(초)은 전환 중 화면으로 보고 앞 구간에 합친다
 MIN_SEGMENT = 2
+# 영상을 이만큼(초)씩 나눠 동시에 읽는다
+PART_SEC = 60
 
 
 def imread_any(path):
@@ -87,35 +92,25 @@ def fmt(sec):
     return f"{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--video", default="lecture01.mp4")
-    ap.add_argument("--slides", default="ko")
-    ap.add_argument("--out", default="timeline.csv")
-    ap.add_argument("--check", default="work/check")
-    args = ap.parse_args()
+def look(sec, crop, slide_grays):
+    """슬라이드 부분을 자른 화면 한 장이 몇 번째 슬라이드인지 본다: ((초, 슬라이드 순번, 점수, 2등과 차이, 필기량), 줄인 화면)"""
+    small = cv2.resize(crop, SMALL, interpolation=cv2.INTER_AREA)
+    scores, ink = match(small, slide_grays)
+    order = np.argsort(scores)[::-1]
+    best = int(order[0])
+    margin = float(scores[best] - scores[order[1]]) if len(order) > 1 else 1.0
+    return (sec, best, float(scores[best]), margin, ink), small
 
-    pages, slide_grays, slide_colors = load_slides(args.slides)
-    print(f"슬라이드 {len(pages)}장 읽음")
 
-    cap = cv2.VideoCapture(args.video)
-    if not cap.isOpened():
-        raise SystemExit(f"영상을 열지 못했습니다: {args.video}")
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    print(f"영상 {width}x{height}, {fps:.2f}fps, 약 {fmt(int(total / fps))}")
-    if (width, height) != (1280, 720):
-        print("주의: 1280x720이 아닙니다. RECT 좌표를 다시 재야 합니다.")
-
+def read_part(job):
+    """영상 한 구간에서 1초마다 한 장씩 보고 어느 페이지인지 정한다.
+    돌려주는 값: ([(초, 페이지, 점수, 2등과 차이, 필기량), ...], {초: 줄인 화면}, 마지막 프레임 시각)"""
+    video, slide_grays, start, end = job
+    one_core()
     x, y, w, h = RECT
-    rows = []  # 1초마다: (초, 페이지, 점수, 2등과 차이, 필기량)
-    crops = {}
-    next_sec, last_t = 0, 0.0
-    while cap.grab():
-        # 프레임 번호가 아니라 영상에 기록된 실제 시각을 쓴다 (프레임 간격이 일정하지 않은 영상 대비)
-        last_t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+    rows, crops, next_sec, last_t = [], {}, start, 0.0
+    cap = open_video(video)
+    for last_t in read_times(cap, start, end):
         if last_t + 1e-3 < next_sec:
             continue
         ok, frame = cap.retrieve()
@@ -123,21 +118,15 @@ def main():
             break
         sec = max(next_sec, int(last_t))
         next_sec = sec + 1
-        crop = frame[y:y + h, x:x + w]
-        small = cv2.resize(crop, SMALL, interpolation=cv2.INTER_AREA)
-        scores, ink = match(small, slide_grays)
-        order = np.argsort(scores)[::-1]
-        best = int(order[0])
-        margin = float(scores[best] - scores[order[1]]) if len(order) > 1 else 1.0
-        rows.append((sec, best, float(scores[best]), margin, ink))
+        row, small = look(sec, frame[y:y + h, x:x + w], slide_grays)
+        rows.append(row)
         crops[sec] = cv2.imencode(".jpg", small)[1]  # 메모리 절약을 위해 압축해 보관
-        if sec % 300 == 0:
-            print(f"  {fmt(sec)} 처리 중")
     cap.release()
-    if not rows:
-        raise SystemExit("프레임을 읽지 못했습니다.")
+    return rows, crops, last_t
 
-    # 같은 페이지가 이어지는 초를 구간으로 묶는다
+
+def merge_rows(rows):
+    """1초마다 본 결과를 같은 페이지가 이어지는 구간으로 묶는다: [{"idx": 슬라이드 순번, "rows": [...]}, ...]"""
     segs = []
     for r in rows:
         if segs and segs[-1]["idx"] == r[1]:
@@ -153,11 +142,15 @@ def main():
             merged[-1]["rows"].extend(s["rows"])
         else:
             merged.append(s)
+    return merged
 
-    check_dir = Path(args.check)
+
+def save_table(merged, pages, slide_colors, crops, out, check):
+    """구간을 표(timeline.csv)로 쓰고, 구간마다 확인용 이미지를 만든다. 돌려주는 값: 검수가 필요한 구간 수"""
+    check_dir = Path(check)
     check_dir.mkdir(parents=True, exist_ok=True)
     review_count = 0
-    with open(args.out, "w", newline="", encoding="utf-8-sig") as f:
+    with open(out, "w", newline="", encoding="utf-8-sig") as f:
         wr = csv.writer(f)
         wr.writerow(["start", "end", "start_sec", "end_sec", "page", "score", "margin", "ink_max", "review"])
         for n, s in enumerate(merged, 1):
@@ -176,7 +169,40 @@ def main():
             pair = np.hstack([cv2.imdecode(crops[last], cv2.IMREAD_COLOR), slide_colors[s["idx"]]])
             tag = "_REVIEW" if review else ""
             imwrite_any(check_dir / f"{n:03d}_{fmt(start).replace(':', '')}_p{page:02d}{tag}.jpg", pair)
+    return review_count
 
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--video", default="lecture01.mp4")
+    ap.add_argument("--slides", default="ko")
+    ap.add_argument("--out", default="timeline.csv")
+    ap.add_argument("--check", default="work/check")
+    ap.add_argument("--workers", type=int, default=WORKERS, help=f"동시에 읽을 구간 수 (기본: 이 컴퓨터의 코어 수 {WORKERS})")
+    args = ap.parse_args()
+
+    pages, slide_grays, slide_colors = load_slides(args.slides)
+    print(f"슬라이드 {len(pages)}장 읽음")
+
+    fps, length, width, height = video_info(args.video)
+    print(f"영상 {width}x{height}, {fps:.2f}fps, 약 {fmt(int(length))}")
+    if (width, height) != (1280, 720):
+        print("주의: 1280x720이 아닙니다. RECT 좌표를 다시 재야 합니다.")
+
+    rows = []  # 1초마다: (초, 페이지, 점수, 2등과 차이, 필기량)
+    crops, last_t = {}, 0.0
+    starts = list(range(0, max(1, int(length)), PART_SEC))
+    jobs = [(args.video, slide_grays, a, b) for a, b in zip(starts, starts[1:] + [None])]
+    with ProcessPoolExecutor(min(args.workers, len(jobs))) as pool:
+        for (_, _, start, _), (part, part_crops, part_last) in zip(jobs, pool.map(read_part, jobs)):
+            rows += part; crops.update(part_crops); last_t = max(last_t, part_last)
+            if start % 300 == 0:
+                print(f"  {fmt(start)} 처리 중", flush=True)
+    if not rows:
+        raise SystemExit("프레임을 읽지 못했습니다.")
+
+    merged = merge_rows(rows)
+    review_count = save_table(merged, pages, slide_colors, crops, args.out, args.check)
     print(f"\n마지막 프레임 시각 {fmt(int(last_t))} (플레이어에 보이는 영상 길이와 1초 이내로 같아야 함)")
     print(f"구간 {len(merged)}개 → {args.out}")
     print(f"검수 필요 {review_count}개 (check 폴더에서 파일명에 REVIEW가 붙은 것)")

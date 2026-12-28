@@ -3,8 +3,9 @@
 Colab 노트북 pptx_translate_and_fix.ipynb의 "2. 번역 코드" 셀을 그대로 옮긴 것이다 (2026-11-12 판).
 실행은 scripts\\translate_slides.py로 한다.
 """
-import copy, csv, http.client, json, re, time, unicodedata, urllib.error, urllib.request, zipfile
+import copy, csv, http.client, json, re, threading, time, unicodedata, urllib.error, urllib.request, zipfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from lxml import etree
 
 NS = {
@@ -486,6 +487,9 @@ def ollama_translator(model, host="http://127.0.0.1:11434", seed=42, num_ctx=409
     return call
 
 
+PACING = threading.Lock()
+
+
 class ApiError(RuntimeError):
     def __init__(self, code, message):
         super().__init__(message)
@@ -496,10 +500,10 @@ def post_json(url, headers, payload, pacing, timeout=180, max_attempts=6):
     """JSON을 보내고 답을 돌려준다. 일시적 오류는 기다렸다가 다시 시도하고, 크레딧 부족은 바로 멈춘다."""
     data = json.dumps(payload).encode("utf-8")
     for attempt in range(max_attempts):
-        wait = pacing["min_interval"] - (time.time() - pacing["last"])
-        if wait > 0:
-            time.sleep(wait)
-        pacing["last"] = time.time()
+        with PACING:   # 여러 문단을 동시에 보내도 요청 사이를 min_interval초씩 띄운다
+            at = max(time.time(), pacing["last"] + pacing["min_interval"])
+            pacing["last"] = at
+        time.sleep(max(0.0, at - time.time()))
         request = urllib.request.Request(url, data=data, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -579,10 +583,11 @@ def claude_translator(api_key, model, effort=None, base_url="https://api.anthrop
             payload["output_config"] = {"effort": effort}
         reply = post_json(url, headers, payload, pacing, timeout)
         counts = reply.get("usage") or {}
-        usage["calls"] += 1
-        usage["input_tokens"] += counts.get("input_tokens", 0)
-        usage["output_tokens"] += counts.get("output_tokens", 0)
-        usage["thinking_tokens"] += (counts.get("output_tokens_details") or {}).get("thinking_tokens", 0)
+        with PACING:   # 여러 요청이 동시에 끝나도 빠뜨리지 않고 더한다
+            usage["calls"] += 1
+            usage["input_tokens"] += counts.get("input_tokens", 0)
+            usage["output_tokens"] += counts.get("output_tokens", 0)
+            usage["thinking_tokens"] += (counts.get("output_tokens_details") or {}).get("thinking_tokens", 0)
         call.info["response_model"] = reply.get("model", model)
         if reply.get("stop_reason") in ("max_tokens", "refusal"):
             usage["incomplete"] += 1
@@ -688,8 +693,38 @@ def math_texts(root, skip_hangul=True):
     return Counter(out)
 
 
-def translate_pptx(src, dst, call, glossary=None, csv_path=None, progress=print, max_tries=3):
-    """src를 번역해 dst로 저장하고 측정값을 돌려준다. 다른 파트는 바이트 그대로 복사한다."""
+def translate_ahead(trees, call, glossary, max_tries, pool):
+    """번역할 줄을 모두 찾아 한꺼번에 요청해 둔다: {표시로 바꾼 줄: 번역을 기다리는 것}. 같은 줄은 처음 나온 자리의 문맥으로 한 번만 요청한다.
+    앞줄은 번역이 아니라 한국어로 보내므로, 앞줄의 번역이 끝나기를 기다릴 필요가 없다."""
+    asked = {}
+    for root in trees:
+        title, previous = slide_title(root), ""
+        for p in root.xpath("//a:p[not(ancestor::mc:Fallback)]", namespaces=NS):
+            in_table = bool(p.xpath("ancestor::a:tc", namespaces=NS))
+            for line in paragraph_lines(p)[0]:
+                if not has_hangul("".join(element_text(e) for e in line)):
+                    continue
+                holder = etree.Element(A + "p")
+                for e in line:
+                    holder.append(copy.deepcopy(e))
+                masked, placeholders, styles = mask_paragraph(holder)[:3]
+                if masked not in asked:
+                    asked[masked] = pool.submit(translate_masked, masked, placeholders, styles, call, title,
+                                                "" if in_table else previous, glossary, max_tries)
+                previous = masked
+    return asked
+
+
+def translate_pptx(src, dst, call, glossary=None, csv_path=None, progress=print, max_tries=3, at_once=1):
+    """src를 번역해 dst로 저장하고 측정값을 돌려준다. 다른 파트는 바이트 그대로 복사한다. at_once는 동시에 보내는 요청 수."""
+    pool = ThreadPoolExecutor(at_once)
+    try:
+        return _translate_pptx(src, dst, call, glossary, csv_path, progress, max_tries, pool)
+    finally:
+        pool.shutdown(cancel_futures=True)   # 오류로 멈추면 아직 보내지 않은 줄은 요청하지 않는다
+
+
+def _translate_pptx(src, dst, call, glossary, csv_path, progress, max_tries, pool):
     started = time.time()
     with zipfile.ZipFile(src) as zin:
         names = [i.filename for i in zin.infolist()]
@@ -707,12 +742,11 @@ def translate_pptx(src, dst, call, glossary=None, csv_path=None, progress=print,
         math_before += math_texts(root)
         for p in root.xpath("//a:p[not(ancestor::mc:Fallback)]", namespaces=NS):
             total += sum(has_hangul("".join(element_text(e) for e in line)) for line in paragraph_lines(p)[0])
+    asked = translate_ahead([trees[name] for name in parts], call, glossary, max_tries, pool)
     done = 0
     for index, name in enumerate(parts, 1):
         root = trees[name]
-        title, previous = slide_title(root), ""
         for p in root.xpath("//a:p[not(ancestor::mc:Fallback)]", namespaces=NS):
-            in_table = bool(p.xpath("ancestor::a:tc", namespaces=NS))
             lines, breaks = paragraph_lines(p)
             changed = False
             outputs = []
@@ -730,8 +764,7 @@ def translate_pptx(src, dst, call, glossary=None, csv_path=None, progress=print,
                 if hit:
                     translated, tries, errors = cache[masked]
                 else:
-                    translated, tries, errors = translate_masked(
-                        masked, placeholders, styles, call, title, "" if in_table else previous, glossary, max_tries)
+                    translated, tries, errors = asked[masked].result()
                     cache[masked] = (translated, tries, errors)
                 report["paragraphs"] += 1
                 if not hit:
@@ -757,7 +790,6 @@ def translate_pptx(src, dst, call, glossary=None, csv_path=None, progress=print,
                     "masked_output": translated, "final_text": final, "errors": "; ".join(errors),
                 })
                 progress("[%d/%d] %d쪽 %s: %s" % (done, total, index, status, translated[:90]))
-                previous = masked
             if changed:
                 write_lines(p, outputs, breaks)
         data[name] = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)

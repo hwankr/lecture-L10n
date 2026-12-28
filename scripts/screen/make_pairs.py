@@ -14,6 +14,7 @@
 모델에게 받는 것: 문단마다 (1) 화면의 한국어를 줄마다 그대로 적은 것, (2) [한국어 구, 영어 구] 짝 목록.
 받은 뒤 확인하는 것: 줄 수와 단어 수가 화면과 맞는지, 짝의 글자가 화면 글자에 실제로 있는지. 안 맞는 것이 있으면 한 번 다시 요청하고,
 그래도 안 맞는 짝은 빼고 적는다 (work\\pairs\\page_XX.json의 problems에 남는다).
+페이지끼리는 서로 상관이 없으므로 여러 페이지를 동시에 요청한다.
 """
 import argparse
 import base64
@@ -21,6 +22,7 @@ import json
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import cv2
@@ -29,6 +31,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 import align_phrases as ap_   # noqa: E402
 
+AT_ONCE = 8            # 동시에 요청하는 페이지 수
 BLUE_PAGE_MAX = 0.05   # 표지처럼 파란 배경인 페이지는 필기를 가려내지 않으므로 짝도 만들지 않는다
 
 PROMPT = """These images show one slide of a Korean university lecture.
@@ -169,7 +172,7 @@ def make_client():
     import anthropic
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from apikey import require_key
-    return anthropic.Anthropic(api_key=require_key())
+    return anthropic.Anthropic(api_key=require_key(), max_retries=8)   # 요청이 몰려 거절되면 API가 알려 준 만큼 기다렸다가 다시 보낸다
 
 
 def dump_spec(align):
@@ -196,6 +199,7 @@ def main():
     ap.add_argument("--effort", choices=["low", "medium", "high"], default=None, help="모델이 생각하는 양 (기본: 모델 기본값)")
     ap.add_argument("--image-scale", type=int, default=2, help="모델에 보낼 화면 확대 배율")
     ap.add_argument("--redo", action="store_true", help="align_spec.json에 이미 있는 페이지도 다시 만든다")
+    ap.add_argument("--at-once", type=int, default=AT_ONCE, help=f"동시에 요청할 페이지 수 (기본 {AT_ONCE})")
     ap.add_argument("--show-prompt", action="store_true", help="API를 부르지 않고 보낼 그림과 요청문만 work/pairs에 저장")
     ap.add_argument("--from-response", default=None, metavar="폴더", help="API를 부르지 않고, 이 폴더의 page_XX.json에 저장된 응답으로 다시 확인한다")
     ap.add_argument("--work", default="work/pairs", help="보낸 그림과 응답을 남기는 폴더")
@@ -211,20 +215,19 @@ def main():
     extra = {"output_config": {"effort": args.effort}} if args.effort else {}
     total_in = total_out = 0
 
-    for name in names:
-        if name in align and not (args.redo or name in args.only):
-            continue
+    def make(name):
+        """한 페이지의 짝 목록. 돌려주는 값: (화면에 적을 말, 기록, 문단별 결과). 건너뛰는 페이지면 기록이 None."""
         img, _, infos = ap_.load_page(name, args.pages, args.lines, spec)
         if is_blue_page(img):
-            print(f"{name}: 파란 배경인 페이지라 건너뜀 (필기를 가려내지 않는 페이지)"); continue
+            return [f"{name}: 파란 배경인 페이지라 건너뜀 (필기를 가려내지 않는 페이지)"], None, None
         if not infos:
-            print(f"{name}: 영어로 바꾼 문단이 없어 건너뜀"); continue
+            return [f"{name}: 영어로 바꾼 문단이 없어 건너뜀"], None, None
         page_img, rows_img, prompt = prompt_parts(img, infos, args.image_scale)
         cv2.imencode(".png", rows_img)[1].tofile(str(work / f"{name}_lines.png"))
         if args.show_prompt:
             cv2.imencode(".png", page_img)[1].tofile(str(work / f"{name}_page.png"))
             (work / f"{name}_prompt.txt").write_text(prompt, encoding="utf-8")
-            print(f"{name}: 문단 {len(infos)}개 → {work / (name + '_prompt.txt')}, {name}_page.png, {name}_lines.png"); continue
+            return [f"{name}: 문단 {len(infos)}개 → {work / (name + '_prompt.txt')}, {name}_page.png, {name}_lines.png"], None, None
 
         log = {"model": args.model, "effort": args.effort, "input_tokens": 0, "output_tokens": 0, "seconds": 0.0, "responses": []}
         if args.from_response:
@@ -234,20 +237,31 @@ def main():
             log["responses"] = texts
         else:
             entries, problems = ask(client, args.model, extra, img, infos, page_img, rows_img, prompt, log)
-        total_in += log["input_tokens"]; total_out += log["output_tokens"]
 
         missing = [q["lines"] for q in infos if q["lines"] not in [e["lines"] for e in entries]]
         log.update(seconds=round(log["seconds"], 1), problems=problems, dropped_paras=missing,
                    paras=[{k: e[k] for k in ("lines", "cover", "margin", "fit")} for e in entries])
-        json.dump(log, open(work / f"{name}.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        align[name] = [{k: e[k] for k in ("lines", "ko", "pairs")} for e in entries]
-        Path(args.align).write_text(dump_spec(align), encoding="utf-8")
-        print(f"{name}: 문단 {len(entries)}/{len(infos)}개, 짝 {sum(len(e['pairs']) for e in entries)}개"
-              + (f", 요청 {len(log['responses'])}번, {log['seconds']:.0f}초" if client else ""))
-        for q in problems:
-            print("  [확인] " + q)
-        for ln in missing:
-            print(f"  [빠짐] 문단 {ln}: 화면과 맞지 않아 넣지 않음")
+        said = [f"{name}: 문단 {len(entries)}/{len(infos)}개, 짝 {sum(len(e['pairs']) for e in entries)}개"
+                + (f", 요청 {len(log['responses'])}번, {log['seconds']:.0f}초" if client else "")]
+        said += ["  [확인] " + q for q in problems]
+        said += [f"  [빠짐] 문단 {ln}: 화면과 맞지 않아 넣지 않음" for ln in missing]
+        return said, log, [{k: e[k] for k in ("lines", "ko", "pairs")} for e in entries]
+
+    pool = ThreadPoolExecutor(args.at_once)
+    try:
+        jobs = {pool.submit(make, name): name for name in names}
+        for job in as_completed(jobs):
+            name = jobs[job]
+            said, log, entries = job.result()
+            if log is not None:
+                total_in += log["input_tokens"]; total_out += log["output_tokens"]
+                json.dump(log, open(work / f"{name}.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+                align[name] = entries
+                align = {n: align[n] for n in sorted(align)}     # 응답이 온 순서가 아니라 페이지 순서대로 적는다
+                Path(args.align).write_text(dump_spec(align), encoding="utf-8")
+            print("\n".join(said), flush=True)
+    finally:
+        pool.shutdown(cancel_futures=True)   # 오류로 멈추면 아직 보내지 않은 페이지는 요청하지 않는다
     if client:
         print(f"토큰 합계: 입력 {total_in}, 출력 {total_out}")
     if not args.show_prompt:

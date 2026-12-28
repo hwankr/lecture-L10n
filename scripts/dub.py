@@ -4,11 +4,13 @@
 사용법 (차시 폴더에서):
     python ..\\..\\scripts\\dub.py --end 200 --out out\\check_en_dub.mp4                      처음 3분 20초만
     python ..\\..\\scripts\\dub.py --video out\\out_en_subs.mp4 --out out\\out_en_dub.mp4     전체 (영문 화면 + 영어 자막 + 영어 음성)
+    python ..\\..\\scripts\\dub.py --sound-only --bg 0.15                                  소리만 (영상은 merge_all.py가 합친다)
 
 필요한 것: subs\\en.json (translate_subs.py 결과), ffmpeg, pip install kokoro-onnx soundfile
            dub\\say.json이 있으면 그 문장을 읽는다 (speech_text.py 결과). 없으면 자막 문장을 그대로 읽는다.
            처음 실행할 때 음성 합성 모델(약 350MB)을 내려받는다.
 결과: --out으로 정한 영상 (화면은 그대로, 소리만 영어 음성으로 바뀜)
+      --sound-only면 영상 대신 dub\\en.m4a (영어 음성), --bg도 주면 dub\\en_bg.m4a (영어 음성 + 작게 깐 원래 소리)
       dub\\en.wav       영어 음성
       dub\\report.csv   문장별로 놓인 시각, 읽는 속도, 밀린 시간
 
@@ -16,16 +18,21 @@
         다음 문장이 시작하기 전에 다 읽지 못하면 더 빠르게 읽고(최대 1.35배), 그래도 넘치면 뒤 문장이 그만큼 밀린다.
         밀린 시간은 말이 쉬는 곳에서 줄어든다. 자리가 없을 때 "Right?" 같은 아주 짧은 문장은 건너뛴다.
 합성한 음성은 work\\dub에 남겨 두므로, 다시 실행하면 이미 만든 문장은 다시 합성하지 않는다.
+빠르게 만들기: 문장 여러 개를 동시에 합성한다 (--workers). 어떤 속도로 읽을지는 앞 문장의 길이에 따라 정해지므로,
+        먼저 길이를 짐작해 놓아 보고 필요한 음성을 미리 만든 뒤, 실제 길이로 차례로 놓는다. 놓이는 결과는 하나씩 만들 때와 같다.
 """
 import argparse
 import csv
 import hashlib
 import json
 import math
+import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +44,8 @@ MAX_SPEED = 1.35    # 가장 빠르게 읽는 배율
 TOLERANCE = 0.25    # 이 정도(초) 넘치는 것은 빠르게 읽지 않고 둔다
 SKIP_CHARS = 10     # 자리가 없을 때 건너뛰는 문장 길이 ("Right?", "Yes." 등)
 LOUDNESS = 0.14     # 문장마다 소리 크기를 이 값(RMS)에 맞춘다. 원래 강의 음성보다 조금 작은 정도
+WORKERS = os.cpu_count() or 4   # 동시에 합성할 문장 수
+FIRST = 32          # 말하는 빠르기를 알아보려고 먼저 만들어 보는 문장 수
 KNEE = 0.6          # 이 크기를 넘는 순간적인 소리는 부드럽게 눌러 0.95를 넘지 않게 한다
 
 MODEL_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
@@ -56,13 +65,16 @@ def duration_of(path):
 
 
 class Voice:
-    """문장을 음성으로 바꾼다. 한 번 만든 음성은 파일로 남겨 두고 다시 쓴다."""
+    """문장을 음성으로 바꾼다. 한 번 만든 음성은 파일로 남겨 두고 다시 쓴다. 여러 문장을 동시에 만들어도 된다.
+    threads: 문장 하나에 쓰는 코어 수. 0이면 전부 (문장을 하나씩 만들 때). 여러 문장을 동시에 만들 때는 1이 낫다."""
 
-    def __init__(self, voice, model_dir, cache):
-        self.voice, self.model_dir, self.cache = voice, model_dir, Path(cache)
+    def __init__(self, voice, model_dir, cache, threads=0):
+        self.voice, self.model_dir, self.cache, self.threads = voice, model_dir, Path(cache), threads
         self.cache.mkdir(parents=True, exist_ok=True)
         self.tts = None
         self.made = 0
+        self.lengths = {}                      # 음성 파일 → 길이(초). 같은 파일을 여러 번 열지 않게 적어 둔다
+        self.lock = threading.Lock()
 
     def load(self):
         folder = Path(self.model_dir) if self.model_dir else Path.home() / ".cache" / "kokoro-onnx"
@@ -73,17 +85,37 @@ class Voice:
                 part = folder / (name + ".part")
                 urllib.request.urlretrieve(MODEL_URL + name, part)
                 part.rename(folder / name)
+        import onnxruntime
         from kokoro_onnx import Kokoro
-        self.tts = Kokoro(str(folder / MODEL_FILES[0]), str(folder / MODEL_FILES[1]))
+        from phonemizer.backend import EspeakBackend
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = self.threads
+        session = onnxruntime.InferenceSession(str(folder / MODEL_FILES[0]), options, providers=["CPUExecutionProvider"])
+        tts = Kokoro.from_session(session, str(folder / MODEL_FILES[1]))
+        # 글자를 발음 기호로 바꾸는 도구. kokoro-onnx에 맡기면 문장마다 새로 켜느라 0.5초씩 걸려서, 한 번만 켜 두고 쓴다
+        self.speller = EspeakBackend("en-us", preserve_punctuation=True, with_stress=True)
+        self.tts = tts
+
+    def path(self, text, speed):
+        return self.cache / (hashlib.md5(f"{self.voice}|{speed:.2f}|{text}".encode("utf-8")).hexdigest()[:16] + ".wav")
+
+    def length(self, text, speed):
+        """이미 만들어 둔 음성의 길이(초). 아직 없으면 None."""
+        path = self.path(text, speed)
+        if path not in self.lengths and path.exists():
+            self.lengths[path] = sf.info(str(path)).frames / SR
+        return self.lengths.get(path)
 
     def say(self, text, speed):
-        key = hashlib.md5(f"{self.voice}|{speed:.2f}|{text}".encode("utf-8")).hexdigest()[:16]
-        path = self.cache / f"{key}.wav"
+        path = self.path(text, speed)
         if path.exists():
             return sf.read(str(path), dtype="float32")[0]
-        if self.tts is None:
-            self.load()
-        samples, sr = self.tts.create(text, voice=self.voice, speed=speed, lang="en-us")
+        with self.lock:                        # 모델은 한 번만 읽고, 발음 기호 도구는 한 번에 한 문장씩만 쓴다
+            if self.tts is None:
+                self.load()
+            sounds = "".join(self.speller.phonemize([text.strip()]))
+        sounds = "".join(c for c in sounds if c in self.tts.tokenizer.vocab).strip()
+        samples, sr = self.tts.create(sounds, voice=self.voice, speed=speed, is_phonemes=True)
         samples = np.asarray(samples, dtype=np.float32)
         if sr != SR:
             raise SystemExit(f"모델의 표본화 주파수가 예상과 다릅니다: {sr}")
@@ -92,8 +124,11 @@ class Voice:
             ramp = np.linspace(0, 1, fade, dtype=np.float32)
             samples[:fade] *= ramp
             samples[-fade:] *= ramp[::-1]
-        sf.write(str(path), samples, SR, subtype="PCM_16")
-        self.made += 1
+        part = path.with_suffix(f".{threading.get_ident()}.part")     # 쓰다가 멈춘 파일이 남아 다음 실행에서 쓰이지 않게 한다
+        sf.write(str(part), samples, SR, subtype="PCM_16", format="WAV")
+        os.replace(part, path)
+        with self.lock:
+            self.made += 1
         return samples
 
 
@@ -130,44 +165,72 @@ def speed_for(length, room):
     return min(MAX_SPEED, math.ceil(length / max(room, 0.5) * 20 - 1e-6) / 20)
 
 
-def place_all(units, voice, start, end):
-    """문장을 차례로 놓는다. 돌려주는 것: (영어 음성 전체, 문장별 기록)"""
-    track = np.zeros(int((end - start) * SR) + SR, dtype=np.float32)
-    rows = []
+def schedule(units, length_of, start, end):
+    """문장마다 놓을 시각과 읽는 속도를 앞에서부터 정해 하나씩 돌려준다 (report.csv의 한 줄).
+    length_of(text, speed, guess)는 그 음성의 길이(초). guess는 글자 수로 짐작한 길이다."""
     free = start          # 앞 문장의 음성이 끝나는 시각
     rate = 12.8           # 1배속에서 1초에 읽는 글자 수 (합성해 보면서 계속 고쳐 잡는다)
     seen_chars = seen_sec = 0.0
-    t0 = time.time()
     for i, u in enumerate(units):
         nxt = units[i + 1]["start"] if i + 1 < len(units) else end
         at = max(u["start"], free + GAP)        # 이 문장을 놓을 시각
         room = nxt - GAP - at                   # 다음 문장이 시작하기 전까지 남은 시간
         text = u["text"]
         guess = len(text) / rate
-        row = {"id": u["id"], "start": u["start"], "at": round(at, 2), "lag": round(at - u["start"], 2),
-               "speed": "", "sec": "", "chars": len(text), "state": "", "text": text}
+        row = {"id": u["id"], "start": u["start"], "at": at, "lag": round(at - u["start"], 2),
+               "speed": "", "sec": "", "chars": len(text), "state": "skip", "text": text}
+        if len(text) > SKIP_CHARS or guess <= room + TOLERANCE:
+            speed = speed_for(guess, room)
+            sec = length_of(text, speed, guess / speed)
+            if sec > room + TOLERANCE and speed < MAX_SPEED:   # 짐작보다 길게 나왔으면 한 번 더 빠르게
+                faster = speed_for(sec * speed, room)
+                if faster > speed:
+                    sec = length_of(text, faster, sec * speed / faster)
+                    speed = faster
+            seen_chars += len(text)
+            seen_sec += sec * speed
+            rate = seen_chars / seen_sec
+            free = at + sec
+            row.update(speed=speed, sec=sec, state="fast" if speed > 1 else "ok")
+        yield row
+
+
+def prepare(units, voice, start, end, workers, tell=print):
+    """필요한 음성을 workers개씩 동시에 만들어 둔다.
+    아직 없는 음성은 길이를 짐작해 놓아 보고, 거기에 필요한 음성을 만든 뒤, 실제 길이로 다시 놓아 본다. 새로 필요한 것이 없으면 끝난다."""
+    t0 = time.time()
+    with ThreadPoolExecutor(workers) as pool:
+        for part in [units[:FIRST]] + [units] * 6:
+            todo = {}
+
+            def length_of(text, speed, guess):
+                sec = voice.length(text, speed)
+                if sec is None:
+                    todo[(text, speed)] = True
+                return guess if sec is None else sec
+
+            for _ in schedule(part, length_of, start, end):
+                pass
+            for n, _ in enumerate(pool.map(lambda job: voice.say(*job), todo), 1):
+                if n % 20 == 0 or n == len(todo):
+                    tell(f"  음성 만드는 중 {n} / {len(todo)} ({clock(time.time() - t0)} 지남)", flush=True)
+            if not todo and part is units:
+                break
+
+
+def place_all(units, voice, start, end):
+    """문장을 차례로 놓는다. 돌려주는 것: (영어 음성 전체, 문장별 기록)"""
+    track = np.zeros(int((end - start) * SR) + SR, dtype=np.float32)
+    rows = []
+    for i, row in enumerate(schedule(units, lambda text, speed, _: len(voice.say(text, speed)) / SR, start, end)):
         rows.append(row)
-
-        if len(text) <= SKIP_CHARS and guess > room + TOLERANCE:
-            row["state"] = "skip"
-            continue
-        speed = speed_for(guess, room)
-        clip = voice.say(text, speed)
-        if len(clip) / SR > room + TOLERANCE and speed < MAX_SPEED:   # 짐작보다 길게 나왔으면 한 번 더 빠르게
-            faster = speed_for(len(clip) / SR * speed, room)
-            if faster > speed:
-                speed, clip = faster, voice.say(text, faster)
-        seen_chars += len(text)
-        seen_sec += len(clip) / SR * speed
-        rate = seen_chars / seen_sec
-
-        a = int((at - start) * SR)
-        clip = clip[:max(0, len(track) - a)]
-        track[a:a + len(clip)] += level(clip)
-        free = at + len(clip) / SR
-        row.update(speed=speed, sec=round(len(clip) / SR, 2), state="fast" if speed > 1 else "ok")
-        print(f"[{i + 1} / {len(units)}] {clock(at)} 속도 {speed:.2f} 밀림 {row['lag']:.1f}초 | {text[:60]}", flush=True)
-    print(f"음성 합성 {voice.made}개, {clock(time.time() - t0)} 걸림")
+        if row["state"] != "skip":
+            a = int((row["at"] - start) * SR)
+            clip = voice.say(row["text"], row["speed"])[:max(0, len(track) - a)]
+            track[a:a + len(clip)] += level(clip)
+            row["sec"] = round(row["sec"], 2)
+            print(f"[{i + 1} / {len(units)}] {clock(row['at'])} 속도 {row['speed']:.2f} 밀림 {row['lag']:.1f}초 | {row['text'][:60]}", flush=True)
+        row["at"] = round(row["at"], 2)
     return track[:int((end - start) * SR)], rows
 
 
@@ -203,6 +266,8 @@ def main():
     ap.add_argument("--end", type=float, default=None, help="처리할 구간 끝(초). 빼면 영상 끝까지")
     ap.add_argument("--voice", default="am_michael", help="목소리 이름. 남성 am_michael, am_adam / 여성 af_heart, af_bella 등")
     ap.add_argument("--bg", type=float, default=0.0, help="원래 소리를 깔아 둘 크기 (0은 없음, 0.15 정도면 작게 들림)")
+    ap.add_argument("--sound-only", action="store_true", help="영상에 입히지 않고 소리 파일만 만든다 (dub\\en.m4a, --bg를 주면 dub\\en_bg.m4a도)")
+    ap.add_argument("--workers", type=int, default=WORKERS, help=f"동시에 합성할 문장 수 (기본 {WORKERS})")
     ap.add_argument("--model-dir", default=None, help="음성 합성 모델을 둘 폴더 (기본: 사용자 폴더의 .cache\\kokoro-onnx)")
     args = ap.parse_args()
     sys.stdout.reconfigure(errors="replace")
@@ -216,8 +281,11 @@ def main():
     units = [u for u in units if args.start <= u["start"] < end]
     print(f"문장 {len(units)}개 ({clock(args.start)} ~ {clock(end)}), 읽을 문장으로 바꾼 것 {used}개 사용")
 
-    voice = Voice(args.voice, args.model_dir, "work/dub")
+    voice = Voice(args.voice, args.model_dir, "work/dub", threads=1 if args.workers > 1 else 0)
+    t0 = time.time()
+    prepare(units, voice, args.start, end, args.workers)
     track, rows = place_all(units, voice, args.start, end)
+    print(f"음성 합성 {voice.made}개, {clock(time.time() - t0)} 걸림")
     summarize(rows)
 
     Path("dub").mkdir(exist_ok=True)
@@ -227,13 +295,26 @@ def main():
         w.writeheader()
         w.writerows(rows)
 
+    sounds = [("en", track)]
     if args.bg > 0:   # 원래 소리를 작게 깔고 그 위에 영어 음성을 얹는다
         bg = original_audio(args.video, args.start, end)
         n = min(len(bg), len(track))
-        track[:n] += bg[:n] * args.bg
-    wav = f"dub/en{tag}.wav"
-    sf.write(wav, np.clip(track, -1, 1), SR, subtype="PCM_16")
+        mixed = track.copy()
+        mixed[:n] += bg[:n] * args.bg
+        sounds = [("en", track), ("en_bg", mixed)] if args.sound_only else [("en", mixed)]
+    for name, sound in sounds:
+        sf.write(f"dub/{name}{tag}.wav", np.clip(sound, -1, 1), SR, subtype="PCM_16")
+    if args.sound_only:   # 두 가지 소리를 동시에 압축한다
+        jobs = [subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-i", f"dub/{name}{tag}.wav",
+                                  "-c:a", "aac", "-b:a", "160k", f"dub/{name}{tag}.m4a"]) for name, _ in sounds]
+        if any([job.wait() for job in jobs]):
+            raise SystemExit("소리 파일을 만들지 못했습니다.")
+        if args.bg > 0:
+            Path(f"dub/en_bg{tag}.wav").unlink()   # 압축하려고 잠깐 만든 것
+        print("결과: " + ", ".join(f"dub/{name}{tag}.m4a" for name, _ in sounds) + f", dub/report{tag}.csv")
+        return
 
+    wav = f"dub/en{tag}.wav"
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     cmd = ["ffmpeg", "-y", "-loglevel", "error"]
     if not whole:

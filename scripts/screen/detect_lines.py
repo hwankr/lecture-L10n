@@ -2,22 +2,26 @@
 2번 과제 1단계: 페이지 이미지에서 글자 줄의 위치를 찾는다.
 
 사용법 (차시 폴더에서):
-    python ..\\..\\scripts\\screen\\detect_lines.py pages lines
+    python ..\\..\\scripts\\screen\\detect_lines.py pages lines            모든 페이지
+    python ..\\..\\scripts\\screen\\detect_lines.py pages lines page_05    고른 페이지만
 
 필요한 것: Tesseract OCR (한국어 kor 데이터 포함), pages\\ (extract_pages.py 결과)
 결과: lines\\page_XX.json (줄마다 위치, 인식된 글자, 한글 포함 여부)
 """
 import csv, io, json, os, re, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import cv2
 
 SCALE = 3
 HANGUL = re.compile(r"[가-힣]")
 TEXTY = re.compile(r"[0-9A-Za-z가-힣(\[]")
+AT_ONCE = max(1, (os.cpu_count() or 2) // 2)   # 동시에 읽을 페이지 수
+ONE_CORE = dict(os.environ, OMP_THREAD_LIMIT="1")   # 여러 페이지를 동시에 읽으므로 글자 인식 하나는 코어 하나만 쓴다
 
 def tess_lines(png, psm):
     out = subprocess.run(["tesseract", png, "-", "-l", "kor+eng", "--psm", psm, "tsv"],
-                         capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", env=ONE_CORE).stdout
     lines, words = [], None
     for r in csv.DictReader(io.StringIO(out), delimiter="\t", quoting=csv.QUOTE_NONE):
         if r["level"] == "4":
@@ -47,8 +51,11 @@ def tess_lines(png, psm):
     return res
 
 def detect(img):
+    with tempfile.TemporaryDirectory(prefix="ocr_") as folder:   # 여러 페이지를 동시에 읽어도 그림이 섞이지 않게 따로 둔다
+        return find_lines(img, os.path.join(folder, "page.png"))
+
+def find_lines(img, tmp):
     up = cv2.resize(img, None, fx=SCALE, fy=SCALE, interpolation=cv2.INTER_CUBIC)
-    tmp = os.path.join(tempfile.gettempdir(), "_ocr_page.png")
     cv2.imwrite(tmp, up)
     lines = tess_lines(tmp, "6")
     for l in tess_lines(tmp, "3"):       # 블록 모드가 놓친 줄(어두운 바탕의 흰 글자 등) 보충
@@ -72,8 +79,10 @@ def detect(img):
 
 if __name__ == "__main__":
     src, dst = Path(sys.argv[1]), Path(sys.argv[2]); dst.mkdir(exist_ok=True)
-    for p in sorted(src.glob("page_*.png")):
-        lines = detect(cv2.imread(str(p)))
+    files = [p for p in sorted(src.glob("page_*.png")) if not sys.argv[3:] or p.stem in sys.argv[3:]]
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        found = list(pool.map(lambda p: detect(cv2.imread(str(p))), files))
+    for p, lines in zip(files, found):
         json.dump(lines, open(dst / (p.stem + ".json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         print("==", p.stem)
         for i, l in enumerate(lines):

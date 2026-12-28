@@ -358,6 +358,7 @@ def main():
     spec = json.load(open(args.spec, encoding="utf-8"))
     align = json.load(open(args.align, encoding="utf-8"))
     events = json.load(open(args.events, encoding="utf-8"))["events"] if Path(args.events).exists() else None
+    said = any(e.get("speech_ko") for e in events or [])   # 필기 표에 그때의 말이 있을 때만 함께 적는다 (전체 실행에서는 ink\\events.csv에만 있다)
     out = Path(args.out); (out / "check").mkdir(parents=True, exist_ok=True)
 
     for name, entries in align.items():
@@ -395,9 +396,9 @@ def main():
             no = int(re.findall(r"\d+", name)[-1])
             rows = strokes_on_pairs(events, no, paras)
             with open(out / f"{name}_strokes.csv", "w", newline="", encoding="utf-8-sig") as f:
-                wr = csv.writer(f); wr.writerow(["stroke", "start", "shape", "kind", "pairs", "ko", "en", "en_boxes", "speech_ko", "note"])
+                wr = csv.writer(f); wr.writerow(["stroke", "start", "shape", "kind", "pairs", "ko", "en", "en_boxes"] + ["speech_ko"] * said + ["note"])
                 for r in rows:
-                    wr.writerow([r["stroke"], r["start"], r["shape"], r["kind"], " ".join(map(str, r["pairs"])), r["ko"], r["en"], json.dumps(r["en_boxes"]), r["speech_ko"],
+                    wr.writerow([r["stroke"], r["start"], r["shape"], r["kind"], " ".join(map(str, r["pairs"])), r["ko"], r["en"], json.dumps(r["en_boxes"])] + [r["speech_ko"]] * said + [
                                  "글자를 지나간 그림·글씨 (옮기지 않음)" if r["move"] and r["drawing"] else ""])
             mv = [r for r in rows if r["move"]]
             big = [r for r in mv if r["pairs"] and r["drawing"]]

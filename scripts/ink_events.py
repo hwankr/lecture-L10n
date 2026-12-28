@@ -5,6 +5,8 @@
 사용법 (차시 폴더에서):
     python ..\\..\\scripts\\ink_events.py
     python ..\\..\\scripts\\ink_events.py --start 15 --end 120 --out ink_p2      2페이지 구간만
+    python ..\\..\\scripts\\ink_events.py --no-speech                          그때의 발화 없이 추적만 한다. events.csv는 만들지 않는다 (전사, 번역을 기다리지 않을 때)
+    python ..\\..\\scripts\\ink_events.py --table-only                         추적은 하지 않고, events.json에 그때의 발화를 붙여 events.csv만 다시 만든다
 
 필요한 것: lecture01.mp4, pages_ko\\ (페이지를 알아보는 기준 화면), work\\lines\\ (글자 줄 위치, detect_lines.py 결과)
     있으면 함께 쓰는 것: prepared_en\\ (영문 화면. 어느 줄이 다시 쓰였는지 확인), subs\\ko.json, subs\\en.json (그 순간의 발화)
@@ -25,6 +27,9 @@
 
 실시간 규칙: 매 프레임에서 그 시각까지 들어온 화면만 쓴다. 획은 CLOSE_SEC초 동안 더 자라지 않으면
 끝난 것으로 보고 그때 모양·대상·분류를 정한다 (decided_sec = 정한 시각).
+
+영상 전체를 처리할 때는 먼저 프레임마다 몇 페이지인지 알아낸 뒤, 페이지마다 따로 동시에 추적한다.
+한 페이지의 필기는 다른 페이지와 상관이 없으므로 앞에서부터 차례로 추적한 것과 결과가 같다.
 """
 import argparse
 import base64
@@ -33,10 +38,13 @@ import json
 import re
 import time
 from collections import Counter, deque
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+from frames import WORKERS, cut_video, one_core, read_frames, video_info
 
 RECT = (376, 108, 893, 502)   # 영상 안 슬라이드 사각형: x, y, 너비, 높이
 SMALL = (446, 251)            # 페이지 비교용 축소 크기
@@ -57,6 +65,7 @@ ENTRY_SEC = 0.5               # 페이지에 들어온 직후 이 시간 안에 
 TALL_LINES = 2.6              # 글씨·그림이 글자 줄 높이의 이 배수보다 크면 글자에 친 표시가 아니라 겹쳐 쓴 것으로 본다
 GROUP_GAP, GROUP_DIST = 2.0, 30       # 2초 안에 30픽셀 안쪽에 이어 그린 획은 한 묶음 (손글씨 한 덩어리)
 SPEECH_BEFORE, SPEECH_AFTER = 3.0, 0.5  # 획 시작 3초 전 ~ 끝 0.5초 뒤의 발화를 함께 적는다
+PART_SEC = 60                 # 몇 페이지인지 알아낼 때 영상을 나누는 길이(초)
 
 HANGUL = re.compile(r"[가-힣]")
 KIND_KO = {"ko": "한글", "mixed": "바뀐 줄의 영문·수식", "fixed": "안 바뀌는 글자", "blank": "빈 곳", "over": "글자와 겹친 글씨·그림"}
@@ -116,6 +125,15 @@ class Page:
         a = prep(small)[keep]; b = self.gray_small[keep]
         a = a - a.mean(); b = b - b.mean()
         return float((a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-6))
+
+
+def which_page(pages, cur, crop):
+    """이 화면이 몇 페이지인지. 지금 페이지(cur)로 볼 수 있으면 그대로 두고, 아니면 가장 비슷한 페이지. 못 알아보면 None."""
+    small = cv2.resize(crop, SMALL, interpolation=cv2.INTER_AREA); small_blue = blue_mask(small)
+    if cur is not None and cur.similarity(small, small_blue) >= SAME_PAGE:
+        return cur
+    best = max(pages, key=lambda p: p.similarity(small, small_blue))
+    return best if best.similarity(small, small_blue) >= SAME_PAGE else None
 
 
 # ---------- 획 하나를 보고 모양·대상·분류 정하기 ----------
@@ -344,20 +362,16 @@ class Tracker:
         if self.cur is not None:
             self.leave(t_end)
 
-    def feed(self, t, crop):
-        """프레임 하나(슬라이드 부분)를 처리한다. 돌려주는 값: 알아본 페이지, 못 알아봤으면 None."""
+    def feed(self, t, crop, page=None):
+        """프레임 하나(슬라이드 부분)를 처리한다. 돌려주는 값: 알아본 페이지, 못 알아봤으면 None.
+        몇 페이지인지 이미 알면 page로 준다."""
         tic = time.perf_counter()
-        pages, strokes, low_since, ring, fps = self.pages, self.strokes, self.low_since, self.ring, self.fps
+        strokes, low_since, ring, fps = self.strokes, self.low_since, self.ring, self.fps
         w, h, on_lag = self.w, self.h, self.on_lag
 
         # 1) 지금 화면이 몇 페이지인지
         cur = self.cur
-        small = cv2.resize(crop, SMALL, interpolation=cv2.INTER_AREA); small_blue = blue_mask(small)
-        page = cur if cur is not None and cur.similarity(small, small_blue) >= SAME_PAGE else None
-        if page is None:
-            best = max(pages, key=lambda p: p.similarity(small, small_blue))
-            if best.similarity(small, small_blue) >= SAME_PAGE:
-                page = best
+        page = page or which_page(self.pages, cur, crop)
         if page is None:               # 전환 중이거나 기준 화면에 없는 화면
             self.unknown += 1
             return None
@@ -489,58 +503,172 @@ class Tracker:
         return cur
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--video", default="lecture01.mp4")
-    ap.add_argument("--pages-ko", default="pages_ko", help="페이지를 알아보는 기준 화면 폴더")
-    ap.add_argument("--pages-en", default="prepared_en", help="영문 화면 폴더 (어느 줄이 다시 쓰였는지 확인. 없으면 글자 인식 결과로 판단)")
-    ap.add_argument("--lines", default="work/lines", help="글자 줄 위치 폴더 (detect_lines.py 결과)")
-    ap.add_argument("--subs-ko", default="subs/ko.json"); ap.add_argument("--subs-en", default="subs/en.json")
-    ap.add_argument("--out", default="ink", help="결과 폴더")
-    ap.add_argument("--start", type=float, default=0.0); ap.add_argument("--end", type=float, default=None)
-    args = ap.parse_args()
+# ---------- 획마다 한 줄인 표 (events.csv) ----------
 
-    pages = []
-    for f in sorted(Path(args.pages_ko).glob("page_*.png")):
-        no = int(re.findall(r"\d+", f.stem)[-1])
-        enf, lf = Path(args.pages_en) / f.name, Path(args.lines) / (f.stem + ".json")
-        lines = json.load(open(lf, encoding="utf-8")) if lf.exists() else []
-        pages.append(Page(no, imread_any(f), imread_any(enf) if enf.exists() else None, lines))
-    if not pages:
-        raise SystemExit(f"기준 화면(page_XX.png)을 찾지 못했습니다: {Path(args.pages_ko).resolve()}  (차시 폴더에서 실행했는지 확인하세요)")
-    words, units = [], []
-    if Path(args.subs_ko).exists():
-        words = [(w["start"], w["end"], w["word"].strip()) for s in json.load(open(args.subs_ko, encoding="utf-8"))["segments"] for w in s.get("words", [])]
-    if Path(args.subs_en).exists():
-        units = json.load(open(args.subs_en, encoding="utf-8"))["units"]
+class Speech:
+    """전사와 번역에서 어느 순간의 말을 찾는다. 파일이 없으면 빈칸."""
 
-    cap = cv2.VideoCapture(args.video)
-    if not cap.isOpened():
-        raise SystemExit(f"영상을 열지 못했습니다: {args.video}")
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    if args.start > 0:
-        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, args.start - 2) * 1000)
+    def __init__(self, subs_ko, subs_en):
+        self.words, self.units = [], []
+        if subs_ko and Path(subs_ko).exists():
+            self.words = [(w["start"], w["end"], w["word"].strip()) for s in json.load(open(subs_ko, encoding="utf-8"))["segments"] for w in s.get("words", [])]
+        if subs_en and Path(subs_en).exists():
+            self.units = json.load(open(subs_en, encoding="utf-8"))["units"]
+
+    def around(self, t0, t1):
+        """t0부터 t1까지 그린 획 둘레의 말: (한국어, 영어)"""
+        return (" ".join(wd for a, b, wd in self.words if b > t0 - SPEECH_BEFORE and a < t1 + SPEECH_AFTER),
+                " ".join(u["en"] for u in self.units if u["end"] > t0 - 1.0 and u["start"] < t1 + SPEECH_AFTER and u.get("en")))
+
+
+def table_row(s):
+    """획 하나를 표의 한 줄로."""
+    return {"id": s["id"], "group": s["group"], "page": s["page"], "start": mmss(s["t0"]), "end": mmss(s["t1"]),
+            "start_sec": f"{s['t0']:.2f}", "end_sec": f"{s['t1']:.2f}", "decided_sec": f"{s['decided']:.2f}",
+            "shape": SHAPE_KO[s["shape"]], "kind": KIND_KO[s["kind"]],
+            "x0": s["bbox"][0], "y0": s["bbox"][1], "x1": s["bbox"][2], "y1": s["bbox"][3], "px": s["px"],
+            "target_text": s["target_text"], "line_text": s["line_text"],
+            "en_changed": "" if s["en_changed"] is None else s["en_changed"],
+            "erased_sec": "" if s["erased"] is None else f"{s['erased']:.2f}", "erase_kind": s["erase_kind"],
+            "note": s["note"], "speech_ko": s["speech_ko"], "speech_en": s["speech_en"]}
+
+
+def write_table(rows, path):
+    cols = ["id", "group", "page", "start", "end", "start_sec", "end_sec", "decided_sec", "shape", "kind", "x0", "y0", "x1", "y1", "px",
+            "target_text", "line_text", "en_changed", "erased_sec", "erase_kind", "note", "speech_ko", "speech_en"]
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        wr = csv.DictWriter(f, fieldnames=cols); wr.writeheader(); wr.writerows(rows)
+
+
+def table_only(out, subs_ko, subs_en):
+    """events.json의 획마다 그때의 말을 붙여 events.csv를 만든다. 추적은 다시 하지 않는다."""
+    speech, rows = Speech(subs_ko, subs_en), []
+    for e in json.load(open(out / "events.json", encoding="utf-8"))["events"]:
+        ko, en = speech.around(e["t0"], e["t1"])
+        rows.append(table_row(dict(e, speech_ko=ko, speech_en=en)))
+    write_table(rows, out / "events.csv")
+    print(f"획 {len(rows)}개에 그때의 말을 붙임 → {out / 'events.csv'}")
+
+
+# ---------- 페이지마다 나눠 동시에 추적하기 ----------
+
+_shared = {}   # 나눠 맡은 프로세스마다 한 번 받아 두는 것 (영상 이름, 페이지, 초당 프레임 수)
+
+
+def start_worker(shared):
+    one_core()
+    _shared.update(shared)
+
+
+def find_pages(job):
+    """한 구간의 프레임마다 몇 페이지인지 알아낸다. before는 바로 앞 구간에서 마지막으로 알아본 페이지 (모르면 None).
+    돌려주는 값: ([(시각, 페이지 번호 또는 None), ...], 처음 알아본 프레임이 그 페이지로도 보일 수 있는 페이지들)"""
+    start, end, before = job
     x, y, w, h = RECT
+    pages = _shared["pages"]
+    cur = next((p for p in pages if p.no == before), None)
+    seen, alike = [], None
+    for t, frame in read_frames(_shared["video"], start, end):
+        crop = frame[y:y + h, x:x + w]
+        page = which_page(pages, cur, crop)
+        if page is not None:
+            cur = page
+            if alike is None:
+                small = cv2.resize(crop, SMALL, interpolation=cv2.INTER_AREA); small_blue = blue_mask(small)
+                alike = [p.no for p in pages if p.similarity(small, small_blue) >= SAME_PAGE]
+        seen.append((t, None if page is None else page.no))
+    return seen, alike or []
+
+
+def track_page(job):
+    """한 페이지의 필기를 추적한다. visits: [(들어온 시각, 다음 페이지로 넘어간 시각, 끝난 시각, 못 알아본 프레임의 시각들), ...]
+    돌려주는 값: (획 목록, 방문마다 (확인용 화면들, 지움들, 방문 기록), 프레임마다 걸린 시간)"""
+    no, visits = job
+    x, y, w, h = RECT
+    page = next(p for p in _shared["pages"] if p.no == no)
+    tr = Tracker([page], _shared["fps"])
+    per_visit = []
+    for start, end, left, lost in visits:
+        a, b = len(tr.snaps), len(tr.clears)
+        for t, frame in read_frames(_shared["video"], start, end):
+            if t not in lost:
+                tr.feed(t, frame[y:y + h, x:x + w], page)
+        tr.leave(left)
+        tr.cur = None                    # 다음 방문의 첫 프레임에서 이 페이지에 다시 들어온 것으로 본다
+        per_visit.append((tr.snaps[a:], tr.clears[b:], tr.visits[-1]))
+    for st in tr.strokes.values():
+        del st["_page"]                  # 화면 그림까지 돌려보내지 않는다
+    return list(tr.strokes.values()), per_visit, tr.frame_ms
+
+
+def track_all(video, pages, start, end, workers):
+    """영상 전체를 추적한다. 앞에서부터 Tracker.feed()로 한 프레임씩 처리한 것과 같은 결과를 담은 Tracker를 돌려준다.
+    돌려주는 값: (Tracker, 첫 프레임 시각, 프레임 수, 끝 시각)"""
+    fps, length, _, _ = video_info(video)
     tr = Tracker(pages, fps)
-    first_t, count = None, 0
+    with ProcessPoolExecutor(workers, initializer=start_worker, initargs=({"video": video, "pages": pages, "fps": fps},)) as pool:
+        # 1) 프레임마다 몇 페이지인지. 구간마다 따로 알아내므로, 앞 구간의 마지막 페이지로도 볼 수 있는 화면에서 시작한 구간은 그 페이지에서 이어서 다시 본다
+        parts = cut_video(start, end, length, fps, PART_SEC)
+        seen, cur = [], None
+        for (a, b), (part, alike) in zip(parts, pool.map(find_pages, [(a, b, None) for a, b in parts])):
+            first = next((no for _, no in part if no is not None), None)
+            if cur is not None and first != cur and cur in alike:
+                part, _ = pool.submit(find_pages, (a, b, cur)).result()
+            seen += part
+            cur = next((no for _, no in reversed(part) if no is not None), cur)
+        if not seen:
+            return tr, None, 0, start
+        first_t, count = seen[0][0], len(seen)
+        t_end = first_t + count / fps
+        # 2) 같은 페이지가 이어지는 동안을 한 번의 방문으로 묶는다 (못 알아본 프레임은 방문을 끊지 않는다)
+        visits = []
+        for t, no in seen:
+            if no is None:
+                tr.unknown += 1
+                if visits: visits[-1]["lost"].add(t)
+                continue
+            if not visits or visits[-1]["page"] != no:
+                visits.append({"page": no, "start": t, "frames": 0, "lost": set()})
+            visits[-1]["frames"] += 1
+        for n, v in enumerate(visits):
+            v["order"], v["end"] = n, visits[n + 1]["start"] if n + 1 < len(visits) else None
+        print(f"  화면 {count}장에서 페이지 방문 {len(visits)}번을 찾음", flush=True)
+        # 3) 페이지마다 동시에 추적한다. 오래 떠 있던 페이지부터 맡긴다
+        found, jobs = {}, {}
+        for p in pages:
+            mine = [v for v in visits if v["page"] == p.no]
+            if p.skip:
+                for v in mine:
+                    tr.skipped[p.no] += v["frames"]
+                    found[v["order"]] = ([], [], {"page": p.no, "start": v["start"], "end": v["end"] or t_end})
+            elif mine:
+                jobs[p.no] = mine
+        order = sorted(jobs, key=lambda no: -sum(v["frames"] for v in jobs[no]))
+        todo = [(no, [(v["start"], v["end"] or end, v["end"] or t_end, v["lost"]) for v in jobs[no]]) for no in order]
+        strokes = []
+        for no, (sts, per_visit, frame_ms) in zip(order, pool.map(track_page, todo)):
+            print(f"  {no}페이지: 획 {sum(1 for s in sts if not s.get('noise'))}개", flush=True)
+            strokes += [(no, s) for s in sts]
+            tr.frame_ms += frame_ms
+            for v, got in zip(jobs[no], per_visit):
+                found[v["order"]] = got
+    # 4) 획 번호를 그려진 순서대로 다시 매겨 하나로 합친다
+    by_no, new_id = {p.no: p for p in pages}, {}
+    for n, (no, s) in enumerate(sorted(strokes, key=lambda q: (q[1]["t0"], q[1]["id"])), 1):
+        new_id[no, s["id"]] = n
+        s.update(id=n, _page=by_no[no])
+        tr.strokes[n] = s
+    for n in range(len(visits)):
+        snaps, clears, visit = found[n]
+        tr.snaps += [dict(sn, ids=[new_id[sn["page"], i] for i in sn["ids"]]) for sn in snaps]
+        tr.clears += clears
+        tr.visits.append(visit)
+    return tr, first_t, count, t_end
 
-    while cap.grab():
-        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0
-        if t + 1e-3 < args.start: continue
-        if args.end is not None and t >= args.end: break
-        ok, frame = cap.retrieve()
-        if not ok: break
-        if first_t is None: first_t = t
-        count += 1
-        tr.feed(t, frame[y:y + h, x:x + w])
-        if count % int(fps * 300) == 0:
-            print(f"  {count / fps / 60:.0f}분 분량 처리", flush=True)
 
-    cap.release()
-    if first_t is None:
-        raise SystemExit("처리한 프레임이 없습니다. --start, --end 값을 확인하세요.")
-    t_end = first_t + count / fps
-    tr.finish(t_end)
+def save_results(tr, pages, speech, video, first_t, count, t_end, out, table=True):
+    """추적을 마친 Tracker의 획을 정리해 out 폴더에 저장한다. table=False면 events.csv는 만들지 않는다 (발화를 나중에 --table-only로 붙일 때)."""
+    fps = tr.fps
     strokes, clears, snaps, visits = tr.strokes, tr.clears, tr.snaps, tr.visits
     frame_ms, skipped, unknown = tr.frame_ms, tr.skipped, tr.unknown
 
@@ -556,16 +684,13 @@ def main():
             gap = 1e9
         if gap > GROUP_DIST: group += 1
         s["group"] = group; prev = s
-        s["speech_ko"] = " ".join(wd for a, b, wd in words if b > s["t0"] - SPEECH_BEFORE and a < s["t1"] + SPEECH_AFTER)
-        s["speech_en"] = " ".join(u["en"] for u in units if u["end"] > s["t0"] - 1.0 and u["start"] < s["t1"] + SPEECH_AFTER and u.get("en"))
+        s["speech_ko"], s["speech_en"] = speech.around(s["t0"], s["t1"])
         s["target_text"] = " / ".join(" ".join(t[2] for t in tg["toks"]) for tg in s["targets"])
         s["line_text"] = " / ".join(s["_page"].lines[tg["line"]]["text"] for tg in s["targets"])
 
-    out = Path(args.out); (out / "check").mkdir(parents=True, exist_ok=True)
+    (out / "check").mkdir(parents=True, exist_ok=True)
     for old in (out / "check").glob("*.jpg"):
         old.unlink()
-    cols = ["id", "group", "page", "start", "end", "start_sec", "end_sec", "decided_sec", "shape", "kind", "x0", "y0", "x1", "y1", "px",
-            "target_text", "line_text", "en_changed", "erased_sec", "erase_kind", "note", "speech_ko", "speech_en"]
     rows = []
     for s in kept:
         note = []
@@ -573,27 +698,20 @@ def main():
         if s["frames"] <= 1 and not s["at_entry"]: note.append("한 프레임에 통째로 나타남")
         if s["ocr_ko_unchanged"]: note.append("글자 인식은 한글인데 영문 화면에서 안 바뀐 줄")
         if s["found_by_pixels"]: note.append("글자 줄을 찾지 못해 화면의 글자 픽셀로 판단")
-        rows.append({"id": final_id[s["id"]], "group": s["group"], "page": s["page"], "start": mmss(s["t0"]), "end": mmss(s["t1"]),
-                     "start_sec": f"{s['t0']:.2f}", "end_sec": f"{s['t1']:.2f}", "decided_sec": f"{s['decided']:.2f}",
-                     "shape": SHAPE_KO[s["shape"]], "kind": KIND_KO[s["kind"]],
-                     "x0": s["bbox"][0], "y0": s["bbox"][1], "x1": s["bbox"][2], "y1": s["bbox"][3], "px": s["px"],
-                     "target_text": s["target_text"], "line_text": s["line_text"],
-                     "en_changed": "" if s["en_changed"] is None else s["en_changed"],
-                     "erased_sec": "" if s["erased"] is None else f"{s['erased']:.2f}", "erase_kind": s["erase_kind"],
-                     "note": "; ".join(note), "speech_ko": s["speech_ko"], "speech_en": s["speech_en"]})
-    with open(out / "events.csv", "w", newline="", encoding="utf-8-sig") as f:
-        wr = csv.DictWriter(f, fieldnames=cols); wr.writeheader(); wr.writerows(rows)
+        rows.append(table_row(dict(s, id=final_id[s["id"]], note="; ".join(note))))
+    if table:
+        write_table(rows, out / "events.csv")
     with open(out / "clears.csv", "w", newline="", encoding="utf-8-sig") as f:
         wr = csv.DictWriter(f, fieldnames=["time", "sec", "page", "strokes", "px"]); wr.writeheader()
         for c in clears:
             wr.writerow({"time": mmss(c["t"]), "sec": f"{c['t']:.2f}", "page": c["page"], "strokes": c["strokes"], "px": c["px"]})
-    params = {k: v for k, v in globals().items() if k.isupper() and isinstance(v, (int, float, tuple))}
-    json.dump({"video": args.video, "start": first_t, "end": t_end, "fps": fps, "rect": RECT, "params": params, "visits": visits,
+    params = {k: v for k, v in globals().items() if k.isupper() and isinstance(v, (int, float, tuple)) and k not in ("WORKERS", "PART_SEC")}
+    json.dump({"video": video, "start": first_t, "end": t_end, "fps": fps, "rect": RECT, "params": params, "visits": visits,
                "events": [{"id": r["id"], "group": s["group"], "page": s["page"], "t0": round(s["t0"], 3), "t1": round(s["t1"], 3),
                            "decided": round(s["decided"], 3), "erased": None if s["erased"] is None else round(s["erased"], 3),
                            "erase_kind": s["erase_kind"], "shape": s["shape"], "kind": s["kind"], "bbox": s["bbox"], "px": s["px"],
                            "at_entry": s["at_entry"], "frames": s["frames"], "en_changed": s["en_changed"], "note": r["note"],
-                           "target_text": s["target_text"], "speech_ko": s["speech_ko"], "speech_en": s["speech_en"],
+                           "target_text": s["target_text"], "line_text": s["line_text"], "speech_ko": s["speech_ko"], "speech_en": s["speech_en"],
                            "targets": s["targets"], "contours": s["contours"], "mask_box": s["mask_box"], "mask": s["mask"]} for r, s in zip(rows, kept)]},
               open(out / "events.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     by_page = {p.no: p for p in pages}
@@ -642,6 +760,38 @@ def main():
     (out / "summary.txt").write_text(text + "\n", encoding="utf-8")
     print("\n" + text)
     print(f"\n완료 → {out}  (events.csv, events.json, clears.csv, summary.txt, check 그림 {len(list((out / 'check').glob('*.jpg')))}장)")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--video", default="lecture01.mp4")
+    ap.add_argument("--pages-ko", default="pages_ko", help="페이지를 알아보는 기준 화면 폴더")
+    ap.add_argument("--pages-en", default="prepared_en", help="영문 화면 폴더 (어느 줄이 다시 쓰였는지 확인. 없으면 글자 인식 결과로 판단)")
+    ap.add_argument("--lines", default="work/lines", help="글자 줄 위치 폴더 (detect_lines.py 결과)")
+    ap.add_argument("--subs-ko", default="subs/ko.json"); ap.add_argument("--subs-en", default="subs/en.json")
+    ap.add_argument("--out", default="ink", help="결과 폴더")
+    ap.add_argument("--start", type=float, default=0.0); ap.add_argument("--end", type=float, default=None)
+    ap.add_argument("--workers", type=int, default=WORKERS, help=f"동시에 처리할 개수 (기본: 이 컴퓨터의 코어 수 {WORKERS})")
+    ap.add_argument("--no-speech", action="store_true", help="그때의 발화 없이 추적만 한다 (events.csv는 --table-only로 나중에 만든다)")
+    ap.add_argument("--table-only", action="store_true", help="추적하지 않고 events.json에 발화를 붙여 events.csv만 다시 만든다")
+    args = ap.parse_args()
+    if args.table_only:
+        table_only(Path(args.out), args.subs_ko, args.subs_en)
+        return
+
+    pages = []
+    for f in sorted(Path(args.pages_ko).glob("page_*.png")):
+        no = int(re.findall(r"\d+", f.stem)[-1])
+        enf, lf = Path(args.pages_en) / f.name, Path(args.lines) / (f.stem + ".json")
+        lines = json.load(open(lf, encoding="utf-8")) if lf.exists() else []
+        pages.append(Page(no, imread_any(f), imread_any(enf) if enf.exists() else None, lines))
+    if not pages:
+        raise SystemExit(f"기준 화면(page_XX.png)을 찾지 못했습니다: {Path(args.pages_ko).resolve()}  (차시 폴더에서 실행했는지 확인하세요)")
+    speech = Speech(*("", "") if args.no_speech else (args.subs_ko, args.subs_en))
+    tr, first_t, count, t_end = track_all(args.video, pages, args.start, args.end, args.workers)
+    if first_t is None:
+        raise SystemExit("처리한 프레임이 없습니다. --start, --end 값을 확인하세요.")
+    save_results(tr, pages, speech, args.video, first_t, count, t_end, Path(args.out), table=not args.no_speech)
 
 
 if __name__ == "__main__":

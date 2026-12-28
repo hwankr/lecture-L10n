@@ -22,7 +22,7 @@ import sys
 import time
 from pathlib import Path
 
-from translate_subs import ClaudeTranslator, TooLong, clock   # 같은 scripts 폴더의 번역 스크립트에서 가져온다
+from translate_subs import AT_ONCE, ClaudeTranslator, TooLong, ask_all, clock   # 같은 scripts 폴더의 번역 스크립트에서 가져온다
 
 BATCH = 20
 # 숫자, 수식 기호, 영어 알파벳·문장 부호가 아닌 글자(σ, ², ≤ 등)가 있으면 바꿀 대상으로 본다
@@ -66,6 +66,39 @@ def build_request(units):
     return "Lines to rewrite:\n" + "\n".join(f"[{u['id']}] {u['en']}" for u in units) + "\n"
 
 
+def rewrite(todo, translator, say, save, at_once=AT_ONCE):
+    """문장들(todo)을 읽을 문장으로 바꿔 say에 넣는다. 응답이 올 때마다 save()를 부른다. 돌려주는 값: 바꾸지 못한 문장 번호들"""
+    jobs = [(todo[k:k + BATCH], 0) for k in range(0, len(todo), BATCH)]   # (문장들, 다시 요청한 횟수)
+    failed = []
+
+    def ask(job):
+        return parse_reply(translator(SYSTEM, build_request(job[0])), {u["id"] for u in job[0]})
+
+    def receive(job, result):
+        batch, tries = job
+        got, again = {}, []
+        try:
+            got = result()
+        except TooLong:
+            if len(batch) > 1:   # 응답이 길이 제한에 걸리면 절반씩 나눠 다시 요청한다
+                return [(batch[:len(batch) // 2], tries), (batch[len(batch) // 2:], tries)]
+        except ValueError as e:
+            print(f"  응답을 해석하지 못했습니다 ({e})")
+        for u in batch:
+            if u["id"] in got:
+                say[str(u["id"])] = {"en": u["en"], "say": got[u["id"]]}
+        left = [u for u in batch if u["id"] not in got]
+        if left and tries < 2:
+            again = [(left, tries + 1)]
+        else:
+            failed.extend(u["id"] for u in left)
+        save()
+        return again
+
+    ask_all(jobs, ask, receive, at_once)
+    return failed
+
+
 def main():
     ap = argparse.ArgumentParser(description="자막용 영어를 읽을 문장으로 바꾸기")
     ap.add_argument("--src", default="subs/en.json", help="translate_subs.py가 만든 번역 결과")
@@ -73,6 +106,7 @@ def main():
     ap.add_argument("--model", default="claude-opus-5-5", help="claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5")
     ap.add_argument("--effort", choices=["low", "medium", "high"], default=None, help="모델이 생각하는 양 (기본: 모델 기본값)")
     ap.add_argument("--redo", action="store_true", help="이미 바꾼 문장도 다시 요청")
+    ap.add_argument("--at-once", type=int, default=AT_ONCE, help=f"동시에 보낼 요청 수 (기본 {AT_ONCE})")
     ap.add_argument("--show-prompt", action="store_true", help="API를 부르지 않고 첫 요청 내용만 출력")
     args = ap.parse_args()
     sys.stdout.reconfigure(errors="replace")
@@ -102,30 +136,14 @@ def main():
         print("바꿀 문장이 모두 준비되어 있습니다.")
     else:
         translator = ClaudeTranslator(args.model, args.effort)
-        queue = [(todo[k:k + BATCH], 0) for k in range(0, len(todo), BATCH)]   # (문장들, 다시 요청한 횟수)
-        failed = []
         t0 = time.time()
-        while queue:
-            batch, tries = queue.pop(0)
-            got = {}
-            try:
-                got = parse_reply(translator(SYSTEM, build_request(batch)), {u["id"] for u in batch})
-            except TooLong:
-                if len(batch) > 1:   # 응답이 길이 제한에 걸리면 절반씩 나눠 다시 요청한다
-                    queue[0:0] = [(batch[:len(batch) // 2], tries), (batch[len(batch) // 2:], tries)]
-                    continue
-            except ValueError as e:
-                print(f"  응답을 해석하지 못했습니다 ({e})")
-            for u in batch:
-                if u["id"] in got:
-                    say[str(u["id"])] = {"en": u["en"], "say": got[u["id"]]}
-            left = [u for u in batch if u["id"] not in got]
-            if left and tries < 2:
-                queue.insert(0, (left, tries + 1))
-            else:
-                failed += [u["id"] for u in left]
+
+        def save():
             out.write_text(json.dumps(say, ensure_ascii=False, indent=1), encoding="utf-8")
             print(f"[{len(say)} / {len(targets)}문장] {clock(time.time() - t0)} 지남", flush=True)
+
+        failed = rewrite(todo, translator, say, save, args.at_once)
+        say = {k: say[k] for k in sorted(say, key=int)}   # 응답이 온 순서가 아니라 문장 순서대로 적는다
         if failed:
             print(f"바꾸지 못한 문장: {failed} (더빙에서는 자막 문장을 그대로 읽습니다. 다시 실행하면 이 문장만 다시 요청합니다)")
         print(f"\n{clock(time.time() - t0)} 걸림, 입력 {translator.input_tokens:,} 토큰, 출력 {translator.output_tokens:,} 토큰")
