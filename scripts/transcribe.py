@@ -210,7 +210,8 @@ def main():
     ap.add_argument("--start", type=float, default=0, help="처리할 구간 시작(초)")
     ap.add_argument("--end", type=float, default=None, help="처리할 구간 끝(초). 빼면 영상 끝까지")
     ap.add_argument("--model", default="large-v3-turbo", help="large-v3-turbo(빠름) 또는 large-v3(느림)")
-    ap.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"], help="auto(기본): NVIDIA 그래픽카드(cuda)를 쓸 수 있으면 쓰고, 아니면 cpu")
+    ap.add_argument("--device", default=os.environ.get("L10N_WHISPER_DEVICE", "auto"), choices=["auto", "cpu", "cuda"],
+                    help="auto(기본): NVIDIA 그래픽카드(cuda)를 쓸 수 있으면 쓰고, 아니면 cpu. 환경변수 L10N_WHISPER_DEVICE가 있으면 그것이 기본")
     ap.add_argument("--terms", default=None, help="용어 힌트 파일 (한 줄에 용어 하나)")
     ap.add_argument("--out", default="subs/ko", help="결과 파일 이름 (확장자 제외)")
     args = ap.parse_args()

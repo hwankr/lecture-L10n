@@ -65,11 +65,12 @@ code, pre, .mono { font-family: var(--mono); font-size: 13px; letter-spacing: 0;
   background: linear-gradient(135deg, var(--accent) 0 50%, #7ea6f8 50% 100%);
 }
 .top nav { display: flex; gap: 4px; }
-.top nav a {
+.top nav a, .top nav button {
   padding: 7px 12px; border-radius: 10px; color: var(--text-2); font-weight: 600; font-size: 14.5px;
   transition: background-color 150ms var(--ease), color 150ms var(--ease);
 }
-.top nav a:hover { background: var(--fill); color: var(--text); text-decoration: none; }
+.top nav button { border: 0; background: none; font-family: inherit; line-height: inherit; letter-spacing: inherit; cursor: pointer; }
+.top nav a:hover, .top nav button:hover { background: var(--fill); color: var(--text); text-decoration: none; }
 .top nav a[aria-current="page"] { color: var(--text); background: var(--fill); }
 
 main { max-width: 960px; margin: 0 auto; padding: 40px 24px 48px; }
@@ -95,6 +96,10 @@ section.card > h2 { margin-bottom: 10px; }
 .loghead h2 { margin: 0; }
 .cols { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 48px; align-items: start; }
 @media (max-width: 820px) { .cols { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+
+/* 보기만 하는 사람에게는 바꾸는 것과 입력을 감추고, 결과를 한 열로 넓게 보여 준다 */
+.viewer [data-admin] { display: none !important; }
+.viewer .cols { grid-template-columns: minmax(0, 1fr); }
 
 /* 버튼: 채운 파랑(주 동작), 연한 회색(보조), 연한 빨강(멈추기) */
 .btn {
@@ -311,15 +316,15 @@ pre.log {
 .form { max-width: 560px; border: 0; padding: 0; }
 .form label { display: block; margin-bottom: 26px; font-weight: 600; font-size: 14.5px; color: var(--text); }
 .form label small { display: block; font-weight: 400; color: var(--muted); font-size: 13.5px; margin-top: 8px; }
-.form input[type=text], .form textarea {
+.form input[type=text], .form input[type=password], .form textarea {
   display: block; width: 100%; margin-top: 8px; padding: 0 16px; height: 50px; font: inherit; font-size: 16px; font-weight: 500;
   color: var(--text); background: var(--fill); border: 0; border-radius: var(--radius-sm);
   transition: background-color 150ms var(--ease), box-shadow 150ms var(--ease);
 }
 .form textarea { height: auto; padding: 14px 16px; line-height: 1.55; resize: vertical; }
 .form input::placeholder, .form textarea::placeholder { color: #66707c; font-weight: 400; }
-.form input[type=text]:hover, .form textarea:hover { background: var(--fill-hover); }
-.form input[type=text]:focus, .form textarea:focus { outline: none; background: var(--bg); box-shadow: inset 0 0 0 2px var(--accent); }
+.form input[type=text]:hover, .form input[type=password]:hover, .form textarea:hover { background: var(--fill-hover); }
+.form input[type=text]:focus, .form input[type=password]:focus, .form textarea:focus { outline: none; background: var(--bg); box-shadow: inset 0 0 0 2px var(--accent); }
 .form input[type=text]:user-invalid { box-shadow: inset 0 0 0 2px var(--err); }
 .form input[type=file] {
   display: block; width: 100%; margin-top: 8px; padding: 8px; font: inherit; font-size: 14px; font-weight: 400; color: var(--muted);
@@ -333,6 +338,10 @@ pre.log {
 .form button[type=submit] { width: 100%; height: 54px; font-size: 16px; border-radius: 14px; margin-top: 4px; }
 .form :disabled { cursor: not-allowed; }
 .form input:disabled, .form textarea:disabled { opacity: 0.6; }
+
+/* 로그인 */
+.login { max-width: 448px; padding-top: 88px; }
+.login .form { margin-top: 32px; }
 
 @media (max-width: 640px) {
   main { padding: 28px 20px 40px; }

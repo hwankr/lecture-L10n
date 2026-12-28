@@ -7,3 +7,4 @@ kokoro-onnx
 soundfile
 lxml
 flask
+cheroot
