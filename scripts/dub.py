@@ -27,6 +27,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -143,6 +144,64 @@ def level(samples):
     return x
 
 
+UNITS = {"KB": "kilobyte", "MB": "megabyte", "GB": "gigabyte", "TB": "terabyte", "Kbps": "kilobits per second", "Mbps": "megabits per second", "Gbps": "gigabits per second"}
+SPELLED = {"OSI", "KCAB", "ADR", "AFKN", "UTP"}    # 한 낱말처럼 읽히지만(kay-cab) 글자로 읽어야 하는 이름
+SOUNDS = {"ICSID": "Iksid", "DRAM": "D-ram", "OSes": "operating systems"}
+ROMAN = {"I": "One", "II": "Two", "III": "Three", "IV": "Four", "V": "Five", "VI": "Six"}
+TEENS = ["eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+ONES = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"] + TEENS
+TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+
+NAMED_A = re.compile(r"^A(?=[,;)'’]|\s?[=+]|\s(?:(?:and|or|not|bar|sub) [A-Z\d]\b|[A-Z](?:[,.;:?!)]|$|\s(?:and|or|plus|minus|times|equals|is|squared|[A-Z]\b))"
+                     r"|(?:plus|minus|equals|times|over|cubed|sub|is|gets|has|had|was|must|sold|sells|sent|sends|pays|paid|owes|sues|sued|wants|wins)\b"
+                     r"|(?:bar|squared)(?:[,.;:?!)]|$|\s(?:and|or|plus|minus|times|equals|is|over)\b)))")
+
+
+def letters(name):
+    """글자 이름으로 읽는 표기. A는 관사로 읽히지 않게 eh로 적는다."""
+    return " ".join("eh" if c == "A" else c for c in name)
+
+
+def year(n, plural=False):
+    """1976 → nineteen seventy-six, 1920s → nineteen twenties"""
+    head, rest = TEENS[n // 100 - 11], n % 100
+    tail = "hundred" if rest == 0 else f"oh {ONES[rest]}" if rest < 10 else ONES[rest] if rest < 20 else "-".join(filter(None, (TENS[rest // 10], ONES[rest % 10])))
+    return f"{head} {tail[:-1] + 'ies' if plural and tail.endswith('y') else tail + 's' if plural else tail}"
+
+
+def aloud(text):
+    """발음 기호 도구가 잘못 읽는 표기를 풀어 쓴다. 소수점에서 문장을 끊고(0.1 → zero, one), 이름으로 쓴 A를 관사로 읽고(program uh),
+    줄임말의 점에서 쉬는 것들이다. 자막 문장은 바뀌지 않고 음성에만 쓰인다."""
+    def start(m, word):              # 문장 첫머리의 줄임말은 대문자로
+        return word[0].upper() + word[1:] if m.group(0)[0].isupper() else word
+    text = re.sub(r"\be\.\s?g\.,?", lambda m: start(m, "for example,"), text, flags=re.I)
+    text = re.sub(r"\bi\.\s?e\.,?", lambda m: start(m, "that is,"), text, flags=re.I)
+    text = re.sub(r"\bvs\.?(?=\s)", "versus", text)
+    text = re.sub(r"\bcomm\.(?=\s+[a-z])", "communication", text); text = re.sub(r"\bcomm\.", "communication.", text)
+    text = re.sub(r"\b(?:%s)\b" % "|".join(SOUNDS), lambda m: SOUNDS[m.group()], text)
+    text = re.sub(r"\b(?:%s)\b" % "|".join(SPELLED), lambda m: letters(m.group()), text)
+    text = re.sub(r"\b(?:[A-Z]\.){2,}(?=(\s*$)?)", lambda m: letters(m.group().replace(".", "")) + ("." if m.group(1) is not None else ""), text)   # U.S. → U S
+    text = re.sub(r"\b(War|Part|Chapter|Section|Unit|Volume|Phase|Stage|Level|Type|Class)(\s)(%s)\b(?!['’])" % "|".join(ROMAN), lambda m: m.group(1) + m.group(2) + ROMAN[m.group(3)], text)
+    # 연도: 1920s, 그리고 in 1976처럼 앞뒤 말로 보아 연도인 것 (1500 bytes 같은 수는 그대로 둔다)
+    text = re.sub(r"(?<![\d.,$])(1[1-9]\d0)['’]?s\b", lambda m: year(int(m.group(1)), True), text)
+    text = re.sub(r"(?:(?<=^)|(?<=[.?!]\s)|(?<=\b(?:[Ii]n|of|[Bb]y|to|or)\s)|(?<=\b(?:[Tt]he|and|was)\s)|(?<=\b(?:[Ff]rom|year|late)\s)|(?<=\b(?:[Ss]ince|[Uu]ntil|[Aa]fter|early)\s)|(?<=\b(?:[Bb]efore|[Dd]uring|[Aa]round)\s)|(?<=\bbetween\s))"
+                  r"(1[1-9]\d\d)(?=[,;:?!)]|\.(?!\d)|\s*$|\s(?:[A-Z]|(?:so|that|and|to|or|when|as|by|with|for|was|were|is|the|in|because|but|which|after|before|until|on|at|it|there|an?|from)\b))",
+                  lambda m: year(int(m.group(1))), text)
+    def unit(m):                     # 16GB → 16 gigabytes, 1 GB → 1 gigabyte, a 4KB page → a 4 kilobyte page
+        before, after = text[:m.start()], text[m.end():]
+        one = re.search(r"(?:^|\s)(?:1|a|one|per)\s?$", before) or m.group().endswith("bps")
+        noun = before[-1:].isdigit() and re.match(r"\s(?!(?:of|or|and|in|per|to|is|are|was|were|for|on|at|from|with|by|as|so|but|that|than|then|when|while|if|each|here|now)\b)[a-z]+", after)
+        return (" " if before[-1:].isdigit() else "") + UNITS[m.group()] + ("" if one or noun else "s")
+    text = re.sub(r"(?<![A-Za-z])(?:%s)\b" % "|".join(UNITS), unit, text)
+    text = re.sub(r"(?<![\d.])(\d+)\.(\d+)(?![\d.]*\d)", lambda m: f"{m.group(1)} point {' '.join(m.group(2))}", text)
+    # 이름으로 쓴 A: 문장 가운데의 대문자 A, 또는 문장 첫머리에서 글자 이름이나 수식이 뒤따르는 A
+    parts = re.split(r"((?:^|[.?!:…][\"'”’)\]]*\s+)[\"'“‘(\[]*)", text)         # 문장 첫머리마다 나눈다
+    for i in range(0, len(parts), 2):
+        parts[i] = re.sub(r"(?<=\s)A(?=[\s,.;:?!)'’]|$)", "eh", re.sub(NAMED_A, "Eh", parts[i]))
+    return "".join(parts)
+
+
 def load_texts(src, say_file):
     """문장 목록을 읽는다. 읽을 문장(say.json)이 있고 자막 문장이 그대로이면 그것을, 아니면 자막 문장을 쓴다."""
     units = [u for u in json.load(open(src, encoding="utf-8"))["units"] if u.get("en")]
@@ -155,6 +214,7 @@ def load_texts(src, say_file):
             used += 1
         else:
             u["text"] = u["en"]
+        u["text"] = aloud(u["text"])
     return units, used
 
 

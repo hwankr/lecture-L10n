@@ -1,5 +1,5 @@
 """
-웹 틀: 강의 영상과 한국어 강의자료를 올리면 전체 실행(run_all.py)을 돌리고, 진행 상태와 결과를 보여 준다.
+웹 틀: 강의 영상(과 있으면 한국어 강의자료)을 올리면 전체 실행(run_all.py)을 돌리고, 진행 상태와 결과를 보여 준다.
 
 사용법 (프로젝트 폴더에서):
     python web\\app.py                  http://127.0.0.1:8000 을 브라우저로 연다
@@ -10,6 +10,8 @@
 
 하는 일:
     - 새 차시: 이름을 정하고 영상(MP4)과 강의자료(PPTX)를 올리면 lessons\\<이름> 폴더에 lecture01.mp4, slides_ko.pptx로 저장한다.
+      강의자료는 없어도 된다. 그러면 영상 화면을 읽어 강의자료까지 만든다.
+    - 화면 영역과 펜 색: 영상에서 찾은 슬라이드 영역, 교수 화면에 가린 곳, 펜 색을 그림 위에 보여 주고 고칠 수 있게 한다 (view.json).
     - 실행: python scripts\\run_all.py --lesson <폴더> 를 따로 도는 프로세스로 띄운다 (runner.py). 한 번에 한 차시만 돌고 나머지는 줄을 선다.
     - 진행 상태: run_all.py가 적는 work\\run_all\\status.json과 단계별 로그를 읽어 보여 준다.
     - 결과: 영문 강의자료와 합본 영상을 화면에서 보고 내려받는다. 단계마다 만든 중간 결과도 펼쳐 볼 수 있다.
@@ -24,6 +26,8 @@
     PUT  /api/lessons/<이름>/inputs/<종류>      입력 올리기. 종류는 video, slides, terms. 본문이 파일 내용 그대로다
     POST /api/lessons/<이름>/run               실행 (대기 줄에 넣기). 멈췄거나 실패한 차시는 그 단계부터 이어서 한다
     POST /api/lessons/<이름>/stop              멈추기 (대기 중이면 줄에서 빼기)
+    POST /api/lessons/<이름>/screen            화면 영역과 펜 색 저장 {"slide": [x, y, 너비, 높이], "cover": [[...], ...], "pens": [{"color": [R, G, B]}, ...]}
+    GET  /api/lessons/<이름>/frame?t=<초>      영상의 한 장면 (영역과 펜 색을 고칠 때)
     GET  /api/lessons/<이름>/logs/<단계|run>    단계별 로그, 전체 실행 로그
     GET  /api/lessons/<이름>/steps/<단계>       그 단계가 만든 결과 파일 목록 (끝난 단계만)
     GET  /api/lessons/<이름>/files/<경로>       결과 파일 (?download=1 이면 내려받기)
@@ -53,7 +57,7 @@ STALL = 60          # 이만큼(초) 주고받는 것이 없으면 연결을 끊
 
 def for_viewer(view):
     """보기만 하는 사람에게는 로그와 실행 전 점검 내용(서버의 폴더 경로가 들어 있다)을 빼고 준다."""
-    view.update(problems=[], log=None, has_run_log=False, editable=False)
+    view.update(problems=[], log=None, has_run_log=False, editable=False, screen=None)
     for step in view["steps"]:
         step["log"] = False
     return view
@@ -80,7 +84,7 @@ def create_app(jobs, login=None, demo=False):
             return
         if g.role is None:
             raise Refused("로그인이 필요합니다.", 401)
-        if g.role != auth.ADMIN and (request.endpoint == "log" or not reading and request.endpoint != "logout"):
+        if g.role != auth.ADMIN and (request.endpoint in ("log", "frame") or not reading and request.endpoint != "logout"):
             raise Refused("보기 비밀번호로는 할 수 없는 일입니다.", 403)
 
     @app.after_request
@@ -159,6 +163,16 @@ def create_app(jobs, login=None, demo=False):
         jobs.stop(name)
         return jsonify(jobs.view(name))
 
+    @app.post("/api/lessons/<name>/screen")
+    def screen(name):
+        data = request.get_json(silent=True)
+        jobs.save_screen(name, data if isinstance(data, dict) else {})
+        return jsonify(jobs.view(name))
+
+    @app.get("/api/lessons/<name>/frame")
+    def frame(name):
+        return Response(jobs.frame(name, request.args.get("t", 0.0, type=float)), content_type="image/jpeg")
+
     @app.get("/api/lessons/<name>/logs/<which>")
     def log(name, which):
         return Response(read_bytes(jobs.log_path(name, which)), content_type="text/plain; charset=utf-8")
@@ -187,7 +201,7 @@ def serve(app, host, port):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="강의 영상과 강의자료를 올리면 전체 실행을 돌리고 진행 상태와 결과를 보여 주는 웹 틀.")
+    ap = argparse.ArgumentParser(description="강의 영상(과 강의자료)을 올리면 전체 실행을 돌리고 진행 상태와 결과를 보여 주는 웹 틀.")
     ap.add_argument("--host", default="127.0.0.1", help="듣는 주소 (기본 127.0.0.1: 이 컴퓨터에서만 열린다). 0.0.0.0이면 다른 컴퓨터에서도 열리고 로그인을 쓴다")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--lessons", default=None, help="차시 폴더들을 두는 곳 (기본: 프로젝트의 lessons)")

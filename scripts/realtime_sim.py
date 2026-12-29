@@ -31,12 +31,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent / "screen"))
 import detect_lines   # noqa: E402
 import render_en      # noqa: E402
+import view           # noqa: E402
+from frames import color_args   # noqa: E402
+from view import RECT, SMALL, px   # noqa: E402  영상 안 슬라이드 사각형, 페이지 비교용 축소 크기, 슬라이드 크기에 맞춘 픽셀 값
 
-RECT = (376, 108, 893, 502)   # 영상 안 슬라이드 사각형: x, y, 너비, 높이
-SMALL = (446, 251)            # 페이지 비교용 축소 크기
 SAME_PAGE = 0.95              # 기준 화면과의 상관계수가 이 이상이면 같은 페이지 (실측: 같은 페이지 0.996 이상, 다른 페이지 0.88 이하)
 STABLE_FRAMES = 3             # 화면이 이만큼 연속으로 멈춰 있어야 새 페이지로 확정 (전환 중 프레임 제외)
 
@@ -76,7 +78,7 @@ Rules:
 
 
 def blue_mask(bgr):
-    return cv2.inRange(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV), (100, 90, 90), (130, 255, 255))
+    return view.pen_mask(bgr)
 
 
 def prep(bgr):
@@ -86,9 +88,25 @@ def prep(bgr):
 def similarity(small, small_blue, page):
     """필기(파란 펜)를 뺀 부분으로 기준 화면과의 상관계수를 계산한다."""
     keep = cv2.dilate(small_blue & cv2.bitwise_not(page["blue_small"]), np.ones((3, 3), np.uint8)) == 0
+    hidden = view.cover_mask(small=True)
+    if hidden is not None: keep &= ~hidden
     a = prep(small)[keep]; b = page["gray_small"][keep]
     a = a - a.mean(); b = b - b.mean()
     return float((a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-6))
+
+
+def off_by(small, small_blue, page):
+    """필기를 빼고도 다른 픽셀 수. 상관계수로는 안 보이는, 글머리표 한 줄이 더 나타난 것을 찾는다 (ink_events.py와 같은 규칙)."""
+    return view.residue(prep(small), page["gray_small"], small_blue & cv2.bitwise_not(page["blue_small"]), small_blue)
+
+
+def closest(small, small_blue, pages):
+    """(이 화면과 가장 비슷한 페이지, 상관계수). 비슷한 페이지가 여럿이면 다른 픽셀이 가장 적은 것."""
+    scored = [(similarity(small, small_blue, p), p) for p in pages]
+    if not scored: return None, 0.0
+    alike = [(s, p) for s, p in scored if s >= SAME_PAGE]
+    if not alike: s, p = max(scored, key=lambda q: q[0]); return p, s
+    s, p = min(alike, key=lambda q: off_by(small, small_blue, q[1])); return p, s
 
 
 # ---------- 번역기 ----------
@@ -105,9 +123,9 @@ def line_pieces(ref, lines):
     """한글이 있는 줄마다, 떨어져 있는 글자 조각들의 가로 범위를 구한다. (수식 구간을 조각 번호로 지정받기 위함)"""
     pieces = {}
     for i, l in enumerate(lines):
-        if not l["ko"] or l["y1"] - l["y0"] > 75: continue
+        if not l["ko"] or l["y1"] - l["y0"] > px(75): continue
         t = render_en.tighten(ref, l)
-        y0, y1 = max(0, t["y0"] - 3), min(ref.shape[0], t["y1"] + 3)
+        y0, y1 = max(0, t["y0"] - px(3)), min(ref.shape[0], t["y1"] + px(3))
         bg, _ = render_en.bg_color(ref, t["x0"], t["y0"], t["x1"], t["y1"])
         ink = render_en.text_mask(ref[y0:y1, t["x0"]:t["x1"]], bg, 150).any(axis=0)   # 진한 획만 본다: 붙어 보이는 글자도 나뉘도록
         runs, start, gap = [], None, 0
@@ -123,11 +141,11 @@ def line_pieces(ref, lines):
     return pieces
 
 
-def pieces_image(ref, pieces, zoom=3):
+def pieces_image(ref, pieces, zoom=max(1, round(3 / view.K))):
     """줄마다 확대해서, 조각 밑에 밑줄과 번호를 그린 그림을 만든다. (모델에게 보내는 두 번째 그림)"""
     font, rows = cv2.FONT_HERSHEY_SIMPLEX, []
     for i, pc in pieces.items():
-        x0, y0, x1, y1 = pc["box"]; x0, x1 = max(0, x0 - 6), min(ref.shape[1], x1 + 6)
+        x0, y0, x1, y1 = pc["box"]; x0, x1 = max(0, x0 - px(6)), min(ref.shape[1], x1 + px(6))
         crop = cv2.resize(ref[y0:y1, x0:x1], None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
         lab = np.full((32, crop.shape[1], 3), 255, np.uint8)
         for j, (a, b) in enumerate(pc["runs"]):
@@ -145,7 +163,7 @@ def pieces_image(ref, pieces, zoom=3):
     return np.vstack(out)
 
 
-def parse_spec(text, lines, right=RECT[2] - 20, pieces=None):
+def parse_spec(text, lines, right=RECT[2] - px(20), pieces=None):
     """모델 응답에서 JSON을 꺼내 render_en이 읽는 형식으로 바꾼다. 잘못된 문단은 버린다(원본 유지)."""
     data = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]   # 첫 JSON만 읽는다 (뒤에 다른 글이 붙어 있어도 무시)
     paras, dropped = [], 0
@@ -161,6 +179,9 @@ def parse_spec(text, lines, right=RECT[2] - 20, pieces=None):
             if not runs or not (0 <= a <= b < len(runs)):
                 ok = False; return ""
             return "{@%d:%d-%d}" % (k, max(0, runs[a][0] - 1), min(RECT[2], runs[b][1] + 1))
+        en = re.sub(r"\{@?(\d+):(\d+)-(\d+)\}", r"{@\1:\2-\3}", en)      # @를 빼먹거나, 조각이 하나뿐일 때 끝 번호를 빼고 답하는 경우가 있다
+        en = re.sub(r"\{@?(\d+):(\d+)\}", r"{@\1:\2-\2}", en)
+        if re.search(r"\{@(?!\d+:\d+-\d+\})", en): ok = False        # 그 밖의 잘못된 표시
         if pieces is not None:
             en = re.sub(r"\{@(\d+):(\d+)-(\d+)\}", to_pixels, en)
         for k, a, b in re.findall(r"\{@(\d+):(\d+)-(\d+)\}", en):
@@ -170,18 +191,18 @@ def parse_spec(text, lines, right=RECT[2] - 20, pieces=None):
             dropped += 1; continue
         q = {"lines": [[lines[i]["x0"], lines[i]["y0"], lines[i]["x1"], lines[i]["y1"]] for i in ids], "en": en}
         if p.get("bold"): q["b"] = True
-        if max(lines[i]["y1"] - lines[i]["y0"] for i in ids) > 75:   # 줄 하나로 보기엔 너무 큰 상자: 그림을 글자로 잘못 읽은 것
+        if max(0 if lines[i].get("asked") else lines[i]["y1"] - lines[i]["y0"] for i in ids) > px(75):   # 줄 하나로 보기엔 너무 큰 상자: 그림을 글자로 잘못 읽은 것
             dropped += 1; continue
         if p.get("align") == "center":
             lw = max(lines[i]["x1"] - lines[i]["x0"] for i in ids); cx = (lines[ids[0]]["x0"] + lines[ids[0]]["x1"]) / 2
-            q["align"] = "center"; q["w"] = int(max(lw + 60, min(2.2 * lw, 2 * (right - cx), 2 * cx)))
+            q["align"] = "center"; q["w"] = int(max(lw + px(60), min(2.2 * lw, 2 * (right - cx), 2 * cx)))
         paras.append(q)
     return paras, dropped
 
 
 def page_right(lines):
-    """영어를 쓸 수 있는 오른쪽 한계: 이 화면에서 글자가 가장 오른쪽까지 간 곳."""
-    return min(RECT[2] - 20, max(l["x1"] for l in lines) + 8) if lines else RECT[2] - 20
+    """영어를 쓸 수 있는 오른쪽 한계: 이 화면에서 글자가 가장 오른쪽까지 간 곳. 짧은 글뿐인 화면에서도 슬라이드의 85%까지는 쓴다 (다른 글과 그림은 render_en.room이 피한다)."""
+    return min(RECT[2] - px(20), max(max(l["x1"] for l in lines) + px(8), round(0.85 * RECT[2]))) if lines else RECT[2] - px(20)
 
 
 class ClaudeTranslator:
@@ -247,7 +268,7 @@ class PreparedLookup:
 
     def lookup(self, ref):
         s = cv2.resize(ref, SMALL, interpolation=cv2.INTER_AREA); sb = blue_mask(s)
-        best, score = max(((pg, similarity(s, sb, pg)) for pg in self.pages), key=lambda x: x[1])
+        best, score = closest(s, sb, self.pages)
         if score < SAME_PAGE:
             return None, {"model": "prepared", "note": "준비된 자료에 없는 화면", "score": round(score, 3)}
         return best["en"], {"model": "prepared", "matched": best["name"], "score": round(score, 3)}
@@ -338,7 +359,7 @@ def main():
     writer = None if args.no_video else cv2.VideoWriter(str(out / "_video_only.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
 
     x, y, w, h = RECT
-    k3, k7 = np.ones((3, 3), np.uint8), np.ones((7, 7), np.uint8)
+    k3, k7, hidden = np.ones((3, 3), np.uint8), np.ones((7, 7), np.uint8), view.cover_mask()
     pages, cur, events = [], None, []
     prev_small, stable = None, 0
     first_t, count, frame_ms, korean_frames, slide_frames = None, 0, [], 0, 0
@@ -356,17 +377,18 @@ def main():
 
         # 1) 지금 화면이 현재 페이지와 같은지 확인
         sim = similarity(small, small_blue, cur) if cur is not None else 0.0
+        if sim >= SAME_PAGE and off_by(small, small_blue, cur) > view.NEW_PX: sim = 0.0     # 글머리표가 더 나타난 것
         if sim < SAME_PAGE:
             # 화면이 멈출 때까지 기다린다 (전환 중 프레임으로 판단하지 않기 위해)
             if prev_small is not None and np.abs(small.astype(np.int16) - prev_small).mean() < 2.0: stable += 1
             else: stable = 0
             if stable >= STABLE_FRAMES or cur is None:
-                best = max(pages, key=lambda p: similarity(small, small_blue, p), default=None)
-                if best is not None and similarity(small, small_blue, best) >= SAME_PAGE:
+                best, score = closest(small, small_blue, pages)
+                if best is not None and score >= SAME_PAGE and off_by(small, small_blue, best) <= view.NEW_PX:
                     cur = best; sim = 1.0   # 이미 본 페이지: 만들어 둔 번역을 바로 쓴다
                     events.append({"t": t, "event": "revisit", "page": cur["id"], "ready_at": cur["ready_at"]})
                 else:            # 새 페이지: 이 화면을 기준으로 삼고 번역을 시작한다
-                    ref = render_en.clean_ink(crop.copy())
+                    ref = view.fill_cover(render_en.clean_ink(crop.copy()))
                     rs = cv2.resize(ref, SMALL, interpolation=cv2.INTER_AREA)
                     cur = {"id": len(pages) + 1, "ref": ref, "gray_small": prep(rs),
                            "blue_small": cv2.dilate(blue_mask(rs), np.ones((5, 5), np.uint8)),
@@ -397,6 +419,7 @@ def main():
             ink = blue_mask(crop) & cv2.bitwise_not(cur["blue"])
             ink = cv2.dilate(cv2.morphologyEx(ink, cv2.MORPH_CLOSE, k3), k3)
             alpha = (cv2.GaussianBlur(ink, (3, 3), 0).astype(np.float32) / 255.0)[..., None]
+            if hidden is not None: alpha[hidden] = 1        # 교수 얼굴 화면은 원래 영상 그대로
             frame[y:y + h, x:x + w] = np.clip(cur["en"] * (1 - alpha) + crop.astype(np.float32) * alpha, 0, 255).astype(np.uint8)
         else:
             korean_frames += 1
@@ -427,7 +450,7 @@ def main():
     if writer is not None:
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(out / "_video_only.mp4"),
                         "-ss", f"{first_t:.3f}", "-t", f"{count / fps:.3f}", "-i", args.video,
-                        "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
+                        "-map", "0:v", "-map", "1:a?", *color_args(args.video), "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
                         "-c:a", "aac", "-b:a", "160k", str(out / "out.mp4")], check=True)
         (out / "_video_only.mp4").unlink(missing_ok=True)
         print(f"완료 → {out / 'out.mp4'}")

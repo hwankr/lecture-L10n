@@ -1,5 +1,5 @@
 """
-필기 이벤트 표: 영상에서 파란 펜 필기를 획 단위로 떼어, 획마다 언제·어디에·어떤 글자 위에 그려졌는지 기록한다.
+필기 이벤트 표: 영상에서 펜 필기를 획 단위로 떼어, 획마다 언제·어디에·어떤 글자 위에 그려졌는지 기록한다.
 (4/4 미팅 2번 "강의 내용에 맞춘 필기 입히기"의 첫 단계. 옮겨 그리기 전에, 무엇을 옮겨야 하는지부터 센다.)
 
 사용법 (차시 폴더에서):
@@ -44,27 +44,28 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import view
 from frames import WORKERS, cut_video, one_core, read_frames, video_info
+from view import RECT, SMALL, area, px   # 영상 안 슬라이드 사각형, 페이지 비교용 축소 크기, 슬라이드 크기에 맞춘 픽셀 값
 
-RECT = (376, 108, 893, 502)   # 영상 안 슬라이드 사각형: x, y, 너비, 높이
-SMALL = (446, 251)            # 페이지 비교용 축소 크기
 SAME_PAGE = 0.95              # 기준 화면과의 상관계수가 이 이상이면 같은 페이지 (realtime_sim.py와 같은 값)
-BLUE_PAGE_MAX = 0.05          # 기준 화면에 파란색이 이보다 많으면(표지) 색으로 필기를 가려낼 수 없어 건너뛴다
 
-K_ON = 2                      # 이만큼 연속으로 파랗게 보여야 필기로 인정 (한 프레임짜리 잡음 제외)
+K_ON = 2                      # 이만큼 연속으로 펜 색으로 보여야 필기로 인정 (한 프레임짜리 잡음 제외)
 K_OFF = 4                     # 이만큼 연속으로 안 보여야 지워진 것으로 인정 (압축 잡음, 펜 커서에 가린 것 제외)
 CLOSE_SEC = 0.8               # 획이 이 시간 동안 더 자라지 않으면 끝난 것으로 본다
-ATTACH_PX = 4                 # 새로 생긴 조각이 그리는 중인 획에서 이 거리 안이면 같은 획
-PEN_GAP_SEC, PEN_DIST = 0.3, 24   # 펜은 하나다: 방금(0.3초 안) 자란 획의 끝에서 24픽셀 안에 생긴 조각도 같은 획
-                              # (필기가 검은 글자를 지나는 곳은 파랗게 보이지 않아, 한 번에 그은 선이 끊겨 보인다)
-NOISE_PX = 12                 # 끝난 획 옆에 생긴 이보다 작은 조각은 가장자리 잡음으로 보고 그 획에 합친다
-MIN_STROKE_PX = 30            # 이보다 작은 획은 잡음으로 버린다
-CLEAR_FRAC, CLEAR_MIN_PX = 0.6, 150   # 한 프레임에 필기의 60% 이상이 사라지면 '한꺼번에 지움'
+ATTACH_PX = px(4)                 # 새로 생긴 조각이 그리는 중인 획에서 이 거리 안이면 같은 획
+PEN_GAP_SEC, PEN_DIST = 0.3, px(24)   # 펜은 하나다: 방금(0.3초 안) 자란 획의 끝에서 24픽셀 안에 생긴 조각도 같은 획
+                              # (필기가 검은 글자를 지나는 곳은 펜 색으로 보이지 않아, 한 번에 그은 선이 끊겨 보인다)
+NOISE_PX = area(12)                 # 끝난 획 옆에 생긴 이보다 작은 조각은 가장자리 잡음으로 보고 그 획에 합친다
+SPECK_PX, SPECK_DIST = area(12), px(8)   # 획에서 이만큼 떨어진 작은 조각은 압축 잡음으로 보고 뗀다
+MIN_STROKE_PX = area(30)            # 이보다 작은 획은 잡음으로 버린다
+CLEAR_FRAC, CLEAR_MIN_PX = 0.6, area(150)   # 한 프레임에 필기의 60% 이상이 사라지면 '한꺼번에 지움'
 ERASE_RATIO, ERASE_SEC = 0.3, 1.0     # 획의 30% 미만만 남은 채 1초가 지나면 그 획은 지워진 것
 ENTRY_SEC = 0.5               # 페이지에 들어온 직후 이 시간 안에 통째로 나타난 필기는 '전에 그려 둔 것'
 TALL_LINES = 2.6              # 글씨·그림이 글자 줄 높이의 이 배수보다 크면 글자에 친 표시가 아니라 겹쳐 쓴 것으로 본다
-GROUP_GAP, GROUP_DIST = 2.0, 30       # 2초 안에 30픽셀 안쪽에 이어 그린 획은 한 묶음 (손글씨 한 덩어리)
+GROUP_GAP, GROUP_DIST = 2.0, px(30)       # 2초 안에 30픽셀 안쪽에 이어 그린 획은 한 묶음 (손글씨 한 덩어리)
 SPEECH_BEFORE, SPEECH_AFTER = 3.0, 0.5  # 획 시작 3초 전 ~ 끝 0.5초 뒤의 발화를 함께 적는다
+LOST_SEC = 1.5                # 기준 화면에 없는 화면(다른 프로그램, 동영상 등)이 이보다 오래 이어지면 앞 페이지를 떠난 것으로 본다
 PART_SEC = 60                 # 몇 페이지인지 알아낼 때 영상을 나누는 길이(초)
 
 HANGUL = re.compile(r"[가-힣]")
@@ -77,15 +78,9 @@ def imread_any(path):
     return cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
 
 
-def blue_mask(bgr):
-    return cv2.inRange(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV), (100, 90, 90), (130, 255, 255))
-
-
-def blue_masks(bgr):
-    """진한 파랑(필기로 인정하는 기준)과 옅은 파랑(이미 필기인 곳이 유지되는 기준)."""
-    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    return (cv2.inRange(hsv, (100, 90, 90), (130, 255, 255)) > 0,
-            cv2.inRange(hsv, (95, 50, 60), (135, 255, 255)) > 0)
+def ink_masks(hsv, pens):
+    """진한 펜 색(필기로 인정하는 기준)과 옅은 펜 색(이미 필기인 곳이 유지되는 기준)."""
+    return view.mask_of(hsv, pens) > 0, view.mask_of(hsv, pens, "weak") > 0
 
 
 def prep(bgr):
@@ -96,44 +91,77 @@ def mmss(t):
     return f"{int(t) // 60:02d}:{t - 60 * (int(t) // 60):04.1f}"
 
 
+COVER = view.cover_mask(small=True)   # 교수 얼굴 화면 등에 가린 곳은 비교하지 않는다
+
+
+def own_ink(hsv, pens):
+    """슬라이드에 원래 있는 펜 색 부분과, 다른 화면에 가린 부분 (True). 여기서는 필기를 찾지 않는다.
+    남색 제목 글자처럼 펜 색의 경계에 걸친 색은 압축 잡음으로 깜빡이며 필기처럼 보이므로 함께 뺀다."""
+    own = (cv2.dilate(view.mask_of(hsv, pens), view.box(7)) | cv2.dilate(view.mask_of(hsv, pens, "near"), view.box(3))) > 0
+    hidden = view.cover_mask()
+    return own if hidden is None else own | (cv2.dilate(hidden.astype(np.uint8), view.box(7)) > 0)
+
+
 class Page:
     def __init__(self, no, ref, en, lines):
         self.no, self.ref, self.lines = no, ref, lines
         s = cv2.resize(ref, SMALL, interpolation=cv2.INTER_AREA)
         self.gray_small = prep(s)
-        self.blue_small = cv2.dilate(blue_mask(s), np.ones((5, 5), np.uint8))
-        strong, weak = blue_masks(ref)
-        self.skip = strong.mean() > BLUE_PAGE_MAX
-        self.blue = cv2.dilate(strong.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0   # 슬라이드에 원래 있는 파란 부분
-        # 남색 제목 글자처럼 파랑의 경계에 걸친 색은 압축 잡음으로 깜빡이며 필기처럼 보이므로 함께 뺀다
-        navy = cv2.inRange(cv2.cvtColor(ref, cv2.COLOR_BGR2HSV), (95, 50, 40), (140, 255, 255))
-        self.blue |= cv2.dilate(navy, np.ones((3, 3), np.uint8)) > 0
-        self.weak = cv2.dilate(weak.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        self.own_small = cv2.dilate(view.pen_mask(s), np.ones((5, 5), np.uint8))
+        self.pens = view.usable_pens(ref)
+        self.skip = not self.pens          # 바탕이 펜과 같은 색이라(표지 등) 색으로 필기를 가려낼 수 없거나, 필기가 없는 영상
+        hsv = cv2.cvtColor(ref, cv2.COLOR_BGR2HSV)
+        strong, weak = ink_masks(hsv, self.pens)
+        self.own = own_ink(hsv, self.pens)                                               # 슬라이드에 원래 있는 펜 색 부분
+        self.weak = cv2.dilate(weak.astype(np.uint8), view.box(3)) > 0
         # 영문 화면과 다른 부분 = 영어로 다시 쓰인 줄
         self.changed = None
         if en is not None and en.shape == ref.shape:
             d = (cv2.absdiff(ref, en).max(axis=2) > 40).astype(np.uint8)
-            self.changed = cv2.dilate(d, np.ones((7, 15), np.uint8)) > 0
-        self.text = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY) < 140                             # 기준 화면의 글자 픽셀
+            self.changed = cv2.dilate(d, view.box(7, 15)) > 0
+        gray = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY); back = float(np.median(gray))
+        self.text = gray < 140 if back >= 128 else gray > back + 90                         # 기준 화면의 글자 픽셀
         self.label = np.zeros(ref.shape[:2], np.int32)   # 픽셀마다 어느 획인지 (지워진 획은 0으로 되돌린다)
         self.alive = set()                               # 이 페이지에 남아 있는 획
         self.visits = 0
 
-    def similarity(self, small, small_blue):
-        """필기(파란 펜)를 뺀 부분으로 기준 화면과의 상관계수를 계산한다."""
-        keep = cv2.dilate(small_blue & cv2.bitwise_not(self.blue_small), np.ones((3, 3), np.uint8)) == 0
-        a = prep(small)[keep]; b = self.gray_small[keep]
-        a = a - a.mean(); b = b - b.mean()
-        return float((a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) + 1e-6))
+    def similarity(self, small, small_ink):
+        """필기를 뺀 부분으로 기준 화면과의 상관계수를 계산한다."""
+        keep = cv2.dilate(small_ink & cv2.bitwise_not(self.own_small), np.ones((3, 3), np.uint8)) == 0
+        if COVER is not None: keep &= ~COVER
+        return view.likeness(prep(small)[keep], self.gray_small[keep])
+
+    def shows(self, small, small_ink):
+        """이 화면이 이 페이지인지. 거의 빈 슬라이드에 필기가 가득하면 견줄 것이 적어 상관계수가 낮게 나오므로 (실측 0.90), 필기를 빼면 다른 곳이 거의 없는 것도 같은 페이지로 본다."""
+        sim = self.similarity(small, small_ink)
+        return sim >= SAME_PAGE or sim >= 0.7 and self.residue(small, small_ink) <= view.NEW_PX // 2
+
+    def residue(self, small, small_ink):
+        """필기를 빼고도 기준 화면과 다른 픽셀 수."""
+        faint = view.mask_of(cv2.cvtColor(small, cv2.COLOR_BGR2HSV), view.PENS, "weak") if view.PENS else small_ink    # 가는 선은 줄이면 색이 옅어진다
+        colored = small_ink | faint
+        return view.residue(prep(small), self.gray_small, colored & cv2.bitwise_not(self.own_small), colored)
 
 
 def which_page(pages, cur, crop):
-    """이 화면이 몇 페이지인지. 지금 페이지(cur)로 볼 수 있으면 그대로 두고, 아니면 가장 비슷한 페이지. 못 알아보면 None."""
-    small = cv2.resize(crop, SMALL, interpolation=cv2.INTER_AREA); small_blue = blue_mask(small)
-    if cur is not None and cur.similarity(small, small_blue) >= SAME_PAGE:
-        return cur
-    best = max(pages, key=lambda p: p.similarity(small, small_blue))
-    return best if best.similarity(small, small_blue) >= SAME_PAGE else None
+    """이 화면이 몇 페이지인지. 지금 페이지(cur)로 볼 수 있으면 그대로 두고, 아니면 가장 비슷한 페이지. 못 알아보면 None.
+    글머리표가 하나씩 나타나는 슬라이드는 나타난 만큼이 저마다 한 페이지라 서로 아주 비슷하다. 그런 페이지끼리는 다른 픽셀 수로 가른다."""
+    small = cv2.resize(crop, SMALL, interpolation=cv2.INTER_AREA); small_ink = view.pen_mask(small)
+    off = None
+    if cur is not None and cur.shows(small, small_ink):
+        off = cur.residue(small, small_ink)
+        if off <= view.NEW_PX: return cur
+    alike = [p for p in pages if p is not cur and p.shows(small, small_ink)]
+    if not alike: return None if off is None else cur
+    if len(alike) == 1 and off is None: return alike[0]
+    best = min(alike, key=lambda p: p.residue(small, small_ink))
+    return cur if off is not None and best.residue(small, small_ink) > 0.5 * off else best
+
+
+def which_pen(hsv, comp, pens):
+    """이 조각이 어느 펜으로 그린 것인지 (view.PENS에서의 번호)."""
+    if len(pens) == 1: return pens[0].no
+    return max(pens, key=lambda p: int(np.count_nonzero(view.in_ranges(hsv, p.strong)[comp]))).no
 
 
 # ---------- 획 하나를 보고 모양·대상·분류 정하기 ----------
@@ -150,7 +178,7 @@ def hole_area(u, k):
 def is_ring(m):
     """가운데가 비고 둘레에만 잉크가 있는 모양인지. 글자를 지나며 끊긴 동그라미도 잡는다."""
     h, w = m.shape
-    if w < 12 or h < 10 or not 0.35 <= w / h <= 12:
+    if w < px(12) or h < px(10) or not 0.35 <= w / h <= 12:
         return False
     ys, xs = np.nonzero(m)
     u, v = (xs - (w - 1) / 2) / (w / 2), (ys - (h - 1) / 2) / (h / 2)
@@ -162,7 +190,7 @@ def is_ring(m):
 def classify_shape(m):
     h, w = m.shape
     u = m.astype(np.uint8)
-    if (min(w, h) >= 10 and max(hole_area(u, 5), hole_area(u, 11)) >= 0.30 * w * h) or is_ring(m):
+    if (min(w, h) >= px(10) and max(hole_area(u, view.odd(5)), hole_area(u, view.odd(11))) >= 0.30 * w * h) or is_ring(m):
         return "circle"
     ys, xs = np.nonzero(m)
     if len(xs) >= 3:
@@ -171,7 +199,11 @@ def classify_shape(m):
         _, vecs = np.linalg.eigh(np.cov(pts.T))
         proj = pts @ vecs                                  # 열 1 = 긴 방향, 열 0 = 짧은 방향
         length, thick = np.ptp(proj[:, 1]) + 1, np.ptp(proj[:, 0]) + 1
-        if length >= 12 and thick <= min(max(6.0, 0.2 * length), 22.0):
+        # 굵은 펜으로 그은 밑줄은 펜 굵기만큼 두껍다. 보통 펜(3픽셀)보다 굵은 만큼은 빼고 잰다
+        around = sum(cv2.arcLength(c, True) for c in cv2.findContours(cv2.copyMakeBorder(u, 1, 1, 1, 1, cv2.BORDER_CONSTANT), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)[0])
+        pen = 2 * len(xs) / max(1.0, around)
+        if length >= px(12) and pen > px(3) and length >= 3 * pen: thick -= pen - px(3)
+        if length >= px(12) and thick <= min(max(px(6), 0.2 * length), px(22)):
             dx, dy = abs(vecs[0, 1]), abs(vecs[1, 1])
             return "underline" if dy <= 0.27 * dx else "line"   # 가로에서 15도 안쪽이면 밑줄
     return "freeform"
@@ -217,16 +249,16 @@ def find_targets(shape, bbox, cy, m, lines):
                 half = rx * (1 - d * d) ** 0.5
                 lo[i], hi[i] = mx - half, mx + half
         picked = tokens_of(list(lo), lo, hi)
-        return (picked or (line_above() if y1 - y0 <= 14 else [])), False
+        return (picked or (line_above() if y1 - y0 <= px(14) else [])), False
     picked = tokens_of([i for i, l in enumerate(lines)
                         if min(y1, l["y1"]) - max(y0, l["y0"]) >= 0.4 * (l["y1"] - l["y0"]) and min(x1, l["x1"]) - max(x0, l["x0"]) > 0])
     if not picked:
-        return (line_above() if y1 - y0 <= 14 else []), False   # 줄 바로 아래의 납작한 표시는 밑줄처럼 그 줄을 가리킨다
+        return (line_above() if y1 - y0 <= px(14) else []), False   # 줄 바로 아래의 납작한 표시는 밑줄처럼 그 줄을 가리킨다
     # 글자 줄 옆 여백에 쓴 글씨가 줄에 살짝 걸친 경우는 글자 위로 보지 않는다
     on = np.zeros(m.shape, bool)
     for i, _ in picked:
         l = lines[i]
-        on[max(0, l["y0"] - 3 - y0):max(0, l["y1"] + 3 - y0), max(0, l["x0"] - 3 - x0):max(0, l["x1"] + 3 - x0)] = True
+        on[max(0, l["y0"] - px(3) - y0):max(0, l["y1"] + px(3) - y0), max(0, l["x0"] - px(3) - x0):max(0, l["x1"] + px(3) - x0)] = True
     if (m & on).sum() < 0.15 * m.sum():
         return [], False
     lh = float(np.median([lines[i]["y1"] - lines[i]["y0"] for i, _ in picked]))
@@ -251,7 +283,7 @@ def analyze(st, page):
         cv2.ellipse(el, ((x0 + x1) // 2, (y0 + y1) // 2), (max(1, int(0.35 * (x1 - x0))), max(1, int(0.35 * (y1 - y0)))), 0, 0, 360, 1, -1)
         region = el > 0
     elif shape == "underline":
-        region[max(0, int(cy) - 18):max(0, int(cy) - 2), x0:x1] = True
+        region[max(0, int(cy) - px(18)):max(0, int(cy) - px(2)), x0:x1] = True
     changed = float(page.changed[region].mean()) if page.changed is not None and region.any() else None
     has_ko = any(HANGUL.search(t[2]) for _, toks in picked for t in toks)
     found_by_pixels = False
@@ -260,7 +292,7 @@ def analyze(st, page):
     elif picked:
         moved = changed >= 0.3 if changed is not None else any(page.lines[i]["ko"] for i, _ in picked)
         kind = ("ko" if has_ko else "mixed") if moved else "fixed"
-    elif region.any() and int(page.text[region].sum()) >= max(10, 0.04 * int(region.sum())):
+    elif region.any() and int(page.text[region].sum()) >= max(area(10), 0.04 * int(region.sum())):
         # 글자 인식이 놓친 줄: 기준 화면에 글자 픽셀이 있으면 글자 위로 보고, 영문 화면에서 바뀌었는지로 나눈다
         kind, found_by_pixels = ("ko" if changed is not None and changed >= 0.3 else "fixed"), True
     else:
@@ -287,9 +319,9 @@ def draw_check(crop, page, sts, title, final_id):
             cv2.line(img, (a * Z, tg["y0"] * Z - 3), (b * Z, tg["y0"] * Z - 3), col, 2)
         tag = str(final_id[st["id"]])
         (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-        px, py = x0 * Z - 2, max(th + 4, y0 * Z - 4)
-        cv2.rectangle(img, (px, py - th - 3), (px + tw + 4, py + 2), col, -1)
-        cv2.putText(img, tag, (px + 2, py - 1), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        tx, ty = x0 * Z - 2, max(th + 4, y0 * Z - 4)
+        cv2.rectangle(img, (tx, ty - th - 3), (tx + tw + 4, ty + 2), col, -1)
+        cv2.putText(img, tag, (tx + 2, ty - 1), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
     bar = np.full((34, img.shape[1], 3), 255, np.uint8)
     cv2.putText(bar, title, (8, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1, cv2.LINE_AA)
     x = 470
@@ -312,16 +344,47 @@ class Tracker:
         self.strokes, self.next_id = {}, 1      # 획 번호 → 기록
         self.low_since = {}                     # 거의 안 보이게 된 획 → 그렇게 된 시각
         self.clears, self.snaps, self.visits = [], [], []   # 한꺼번에 지움, 확인용 화면, 페이지 방문 기록
-        self.cur = None                         # 지금 페이지
-        self.S = self.off_cnt = self.prev_strong = None     # 지금 필기인 픽셀, 안 보인 프레임 수, 앞 프레임의 진한 파랑
+        self.cur, self.lost_t = None, None      # 지금 페이지, 화면을 못 알아보기 시작한 시각
+        self.S = self.off_cnt = self.prev_strong = None     # 지금 필기인 픽셀, 안 보인 프레임 수, 앞 프레임의 진한 펜 색
         self.entered_t, self.ring, self.snapped = 0.0, deque(maxlen=K_OFF + 2), set()
         self.frame_ms, self.skipped, self.unknown = [], Counter(), 0
         self.closed, self.erased = [], []
+        self.moved, self.cover = deque(maxlen=K_OFF + 2), view.cover_mask()     # 최근 프레임마다 화면이 바뀐 범위, 필기를 보지 않는 곳 (교수 얼굴 화면)
 
-    def close(self, st, t):
+    def changed(self, before, crop):
+        """앞 프레임과 다른 픽셀이 있는 범위 (y0, y1, x0, x1). 같으면 None."""
+        d = cv2.absdiff(before, crop)
+        if self.cover is not None: d[self.cover] = 0
+        ys = np.flatnonzero(cv2.reduce(d.reshape(self.h, -1), 1, cv2.REDUCE_MAX))
+        if not len(ys): return None
+        xs = np.flatnonzero(cv2.reduce(d.reshape(self.h, -1)[ys[0]:ys[-1] + 1], 0, cv2.REDUCE_MAX).reshape(-1, 3).max(axis=1))
+        return int(ys[0]), int(ys[-1]) + 1, int(xs[0]), int(xs[-1]) + 1
+
+    def trim(self, st):
+        """그리는 동안 획에 붙었다가 사라진 자국을 뗀다. 펜 색과 같은 색의 커서(형광펜의 작은 막대)가 지나간 자리다. 돌려주는 값: 남은 필기가 있는지."""
+        if st["active"] < 0.25 * st["px"]: return False
+        page, (x0, y0, x1, y1) = st["_page"], st["bbox"]
+        lab = page.label[y0:y1, x0:x1]; mine = lab == st["id"]
+        left = (mine & ~self.S[y0:y1, x0:x1]).astype(np.uint8)
+        core = cv2.morphologyEx(left, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))       # 가장자리가 깜빡이는 것은 그대로 둔다
+        drop = (left & cv2.dilate(core, np.ones((3, 3), np.uint8))) > 0
+        # 획에서 떨어져 있는 티끌도 뗀다. 몇 픽셀만 있어도 획의 범위가 옆 줄까지 넓어져 엉뚱한 글자를 가리키게 된다
+        n, cc, stats, _ = cv2.connectedComponentsWithStats((mine & ~drop).astype(np.uint8), 8)
+        small = np.flatnonzero(stats[:, 4] < SPECK_PX); small = small[small > 0]
+        if 0 < len(small) < n - 1:
+            speck = np.isin(cc, small)
+            drop |= speck & (cv2.dilate(((cc > 0) & ~speck).astype(np.uint8), np.ones((2 * SPECK_DIST + 1,) * 2, np.uint8)) == 0)
+        if not drop.any(): return True
+        st["active"] -= int((drop & (left == 0)).sum())
+        lab[drop] = 0; st["px"] -= int(drop.sum()); ys, xs = np.nonzero(mine & ~drop)
+        if len(xs): st["bbox"] = [x0 + int(xs.min()), y0 + int(ys.min()), x0 + int(xs.max()) + 1, y0 + int(ys.max()) + 1]
+        return len(xs) > 0
+
+    def close(self, st, t, how=None):
         st["open"], st["decided"] = False, t
         page = st["_page"]
-        if st["px"] < MIN_STROKE_PX:
+        shown = how == "clear" or self.trim(st)
+        if st["px"] < MIN_STROKE_PX or not shown:
             st["noise"] = True
             self.forget(st)
         else:
@@ -337,7 +400,7 @@ class Tracker:
 
     def erase(self, st, t, how):
         if st["open"]:
-            self.close(st, t)
+            self.close(st, t, how)
         if not st.get("noise"):
             st["erased"], st["erase_kind"] = t, how
             self.forget(st)
@@ -374,13 +437,17 @@ class Tracker:
         page = page or which_page(self.pages, cur, crop)
         if page is None:               # 전환 중이거나 기준 화면에 없는 화면
             self.unknown += 1
+            self.lost_t = t if self.lost_t is None else self.lost_t
+            if cur is not None and t - self.lost_t >= LOST_SEC:      # 다른 화면으로 넘어간 채 돌아오지 않았다
+                self.leave(self.lost_t); self.cur = None
             return None
+        self.lost_t = None
         if page is not cur:
             if cur is not None:
                 self.leave(t)
             cur = self.cur = page; cur.visits += 1; self.entered_t = t
             self.visits.append({"page": cur.no, "start": t, "end": None})
-            self.S = np.zeros((h, w), bool); self.off_cnt = np.zeros((h, w), np.uint8); self.prev_strong = None; ring.clear()
+            self.S = np.zeros((h, w), bool); self.off_cnt = np.zeros((h, w), np.uint8); self.prev_strong = None; ring.clear(); self.moved.clear()
             for i in cur.alive:        # 전에 그려 둔 획은 다시 보이는지 확인한다
                 strokes[i]["active"] = 0; low_since[i] = t
         if cur.skip:
@@ -388,19 +455,28 @@ class Tracker:
             return cur
         entered_t, S = self.entered_t, self.S
 
-        # 2) 필기인 픽셀 갱신
-        strong, weak = blue_masks(crop)
-        strong &= ~cur.blue
-        if self.prev_strong is None:
-            self.prev_strong = strong; ring.append((t, crop.copy()))
-            return cur
-        on2 = strong & self.prev_strong
-        self.prev_strong = strong
-        stay = strong | (weak & ~cur.weak)
-        off_cnt = self.off_cnt = np.where(stay, 0, np.minimum(self.off_cnt, 250) + 1).astype(np.uint8)
-        S_new = (S | on2) & (off_cnt < K_OFF)
-        added, removed = S_new & ~S, S & ~S_new
-        n_removed = int(np.count_nonzero(removed))
+        # 2) 필기인 픽셀 갱신. 요 몇 프레임 동안 화면이 바뀐 범위만 다시 계산한다 (그 밖은 다시 계산해도 같은 값이다)
+        first = self.prev_strong is None
+        self.moved.append((0, h, 0, w) if first else self.changed(ring[-1][1], crop))
+        boxes = [b for b in self.moved if b]
+        S_new, added, removed, n_removed = S, None, None, 0
+        if boxes:
+            y0, y1, x0, x1 = min(b[0] for b in boxes), max(b[1] for b in boxes), min(b[2] for b in boxes), max(b[3] for b in boxes)
+            at = slice(y0, y1), slice(x0, x1)
+            strong, weak = ink_masks(cv2.cvtColor(crop[at], cv2.COLOR_BGR2HSV), cur.pens)
+            strong &= ~cur.own[at]
+            if first:
+                self.prev_strong = strong; ring.append((t, crop.copy()))
+                return cur
+            on2 = strong & self.prev_strong[at]
+            self.prev_strong[at] = strong
+            off_cnt = np.where(strong | (weak & ~cur.weak[at]), 0, np.minimum(self.off_cnt[at], 250) + 1).astype(np.uint8)
+            self.off_cnt[at] = off_cnt
+            now = (S[at] | on2) & (off_cnt < K_OFF)
+            if (now != S[at]).any():
+                S_new = S.copy(); S_new[at] = now
+                added, removed = S_new & ~S, S & ~S_new
+                n_removed = int(np.count_nonzero(removed))
 
         # 3) 사라진 픽셀: 획마다 남은 양을 줄이고, 한꺼번에 많이 사라졌으면 '지움'으로 기록
         if n_removed:
@@ -420,7 +496,7 @@ class Tracker:
                 self.clears.append({"t": t_clear, "page": cur.no, "strokes": sum(1 for i in gone if not strokes[i].get("noise")), "px": n_removed})
 
         # 4) 새로 생긴 픽셀: 다시 보이게 된 획이면 되살리고, 아니면 그리는 중인 획에 붙이거나 새 획으로 만든다
-        if added.any():
+        if added is not None and added.any():
             lab = cur.label[added]; lab = lab[lab > 0]
             ids, cnt = np.unique(lab, return_counts=True)
             for i, c in zip(ids.tolist(), cnt.tolist()):
@@ -438,6 +514,7 @@ class Tracker:
                     x1, y1 = min(w, bx + bw + ATTACH_PX), min(h, by + bh + ATTACH_PX)
                     comp = cc[y0:y1, x0:x1] == k
                     pending.append({"box": [bx, by, bx + bw, by + bh], "area": area, "win": (slice(y0, y1), slice(x0, x1)), "comp": comp,
+                                    "pen": which_pen(cv2.cvtColor(crop[y0:y1, x0:x1], cv2.COLOR_BGR2HSV), comp, cur.pens),
                                     "near": cv2.dilate(comp.astype(np.uint8), self.kernel_a) > 0})
 
                 def owner(c):
@@ -446,13 +523,13 @@ class Tracker:
                     order = []
                     if lab.size:
                         ids, cnt = np.unique(lab, return_counts=True)
-                        order = [int(ids[j]) for j in np.argsort(-cnt)]
+                        order = [int(ids[j]) for j in np.argsort(-cnt) if strokes[int(ids[j])]["pen"] == c["pen"] or c["area"] < NOISE_PX]
                         opened = [i for i in order if strokes[i]["open"]]
                         if opened: return strokes[opened[0]], True
                     best, bd = None, PEN_DIST + 1
                     for i in cur.alive:               # 펜 끝 가까이에 생긴 조각
                         st = strokes[i]
-                        if st["open"] and t - on_lag - st["t1"] <= PEN_GAP_SEC:
+                        if st["open"] and st["pen"] == c["pen"] and t - on_lag - st["t1"] <= PEN_GAP_SEC:
                             a = c["box"]
                             for b in st["tip"] + st["tip_prev"]:
                                 d = max(a[0] - b[2], b[0] - a[2], a[1] - b[3], b[1] - a[3], 0)
@@ -484,7 +561,7 @@ class Tracker:
                         c = max(pending, key=lambda q: q["area"]); pending.remove(c)
                         st = {"id": self.next_id, "page": cur.no, "_page": cur, "t0": t - on_lag, "t1": t - on_lag, "px": 0, "active": 0,
                               "open": True, "decided": None, "bbox": list(c["box"]), "erased": None, "erase_kind": "",
-                              "at_entry": at_entry, "frames": 0, "tip": [], "tip_prev": [], "tip_t": None}
+                              "at_entry": at_entry, "pen": c["pen"], "frames": 0, "tip": [], "tip_prev": [], "tip_t": None}
                         strokes[self.next_id] = st; cur.alive.add(self.next_id); self.next_id += 1
                         put(c, st, True)
         self.S = S_new
@@ -574,8 +651,8 @@ def find_pages(job):
         if page is not None:
             cur = page
             if alike is None:
-                small = cv2.resize(crop, SMALL, interpolation=cv2.INTER_AREA); small_blue = blue_mask(small)
-                alike = [p.no for p in pages if p.similarity(small, small_blue) >= SAME_PAGE]
+                small = cv2.resize(crop, SMALL, interpolation=cv2.INTER_AREA); small_ink = view.pen_mask(small)
+                alike = [p.no for p in pages if p.shows(small, small_ink)]
         seen.append((t, None if page is None else page.no))
     return seen, alike or []
 
@@ -620,18 +697,23 @@ def track_all(video, pages, start, end, workers):
             return tr, None, 0, start
         first_t, count = seen[0][0], len(seen)
         t_end = first_t + count / fps
-        # 2) 같은 페이지가 이어지는 동안을 한 번의 방문으로 묶는다 (못 알아본 프레임은 방문을 끊지 않는다)
-        visits = []
+        # 2) 같은 페이지가 이어지는 동안을 한 번의 방문으로 묶는다 (못 알아본 프레임이 LOST_SEC초를 넘게 이어지지 않으면 방문을 끊지 않는다)
+        visits, since = [], None
         for t, no in seen:
             if no is None:
                 tr.unknown += 1
-                if visits: visits[-1]["lost"].add(t)
+                since = t if since is None else since
+                if visits:
+                    visits[-1]["lost"].add(t)
+                    if t - since >= LOST_SEC: visits[-1].setdefault("end", since)
                 continue
-            if not visits or visits[-1]["page"] != no:
+            since = None
+            if not visits or visits[-1]["page"] != no or "end" in visits[-1]:
                 visits.append({"page": no, "start": t, "frames": 0, "lost": set()})
             visits[-1]["frames"] += 1
         for n, v in enumerate(visits):
-            v["order"], v["end"] = n, visits[n + 1]["start"] if n + 1 < len(visits) else None
+            v["order"] = n
+            v.setdefault("end", visits[n + 1]["start"] if n + 1 < len(visits) else None)
         print(f"  화면 {count}장에서 페이지 방문 {len(visits)}번을 찾음", flush=True)
         # 3) 페이지마다 동시에 추적한다. 오래 떠 있던 페이지부터 맡긴다
         found, jobs = {}, {}
@@ -710,7 +792,7 @@ def save_results(tr, pages, speech, video, first_t, count, t_end, out, table=Tru
                "events": [{"id": r["id"], "group": s["group"], "page": s["page"], "t0": round(s["t0"], 3), "t1": round(s["t1"], 3),
                            "decided": round(s["decided"], 3), "erased": None if s["erased"] is None else round(s["erased"], 3),
                            "erase_kind": s["erase_kind"], "shape": s["shape"], "kind": s["kind"], "bbox": s["bbox"], "px": s["px"],
-                           "at_entry": s["at_entry"], "frames": s["frames"], "en_changed": s["en_changed"], "note": r["note"],
+                           "at_entry": s["at_entry"], "pen": s["pen"], "frames": s["frames"], "en_changed": s["en_changed"], "note": r["note"],
                            "target_text": s["target_text"], "line_text": s["line_text"], "speech_ko": s["speech_ko"], "speech_en": s["speech_en"],
                            "targets": s["targets"], "contours": s["contours"], "mask_box": s["mask_box"], "mask": s["mask"]} for r, s in zip(rows, kept)]},
               open(out / "events.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
@@ -738,11 +820,14 @@ def save_results(tr, pages, speech, video, first_t, count, t_end, out, table=Tru
                  + ", ".join(f"{a} {b}" for a, b in sh.most_common()))
     n_move = sum(1 for s in drawn if s["kind"] in ("ko", "mixed"))
     L.append(f"  → 영어로 다시 쓰인 줄 위의 필기(옮길 대상) {n_move}개 ({100 * n_move / tot:.1f}%), 그대로 두면 되는 필기 {len(drawn) - n_move}개 ({100 * (len(drawn) - n_move) / tot:.1f}%)")
+    if len(view.PENS) > 1:
+        L += ["", "펜별: " + ", ".join(f"{p.name} {sum(1 for s in drawn if s['pen'] == n)}개" for n, p in enumerate(view.PENS))]
+    why_skip = "바탕이 펜과 같은 색이라 필기를 가려내지 않음" if view.PENS else "필기가 없는 영상이라 필기를 찾지 않음"
     L += ["", "페이지별 (한글 / 바뀐 줄의 영문·수식 / 안 바뀌는 글자 / 빈 곳 / 글자와 겹친 글씨·그림)"]
     for p in pages:
         sel = [s for s in drawn if s["page"] == p.no]
         c = Counter(s["kind"] for s in sel)
-        extra = "  ← 파란 배경이라 필기를 가려내지 않음" if p.skip else ""
+        extra = f"  ← {why_skip}" if p.skip else ""
         L.append(f"  {p.no}페이지: {len(sel):4d}개  ({c['ko']} / {c['mixed']} / {c['fixed']} / {c['blank']} / {c['over']}){extra}")
     lat = [s["decided"] - s["t1"] for s in drawn]
     dur = [s["t1"] - s["t0"] for s in drawn]
@@ -753,7 +838,7 @@ def save_results(tr, pages, speech, video, first_t, count, t_end, out, table=Tru
     if frame_ms:
         L.append(f"  프레임 처리: 평균 {np.mean(frame_ms):.1f}ms, 상위 1% {np.percentile(frame_ms, 99):.1f}ms (실시간 한계 {1000 / fps:.0f}ms)")
     for no, n in sorted(skipped.items()):
-        L.append(f"  {no}페이지는 파란 배경이라 필기를 가려내지 않음: {n / fps:.1f}초")
+        L.append(f"  {no}페이지는 {why_skip}: {n / fps:.1f}초")
     if unknown:
         L.append(f"  어느 페이지인지 알 수 없던 프레임: {unknown}장 ({unknown / fps:.1f}초)")
     text = "\n".join(L)

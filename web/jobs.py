@@ -32,11 +32,13 @@ NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 RESERVED = {"con", "prn", "aux", "nul"} | {f"{p}{i}" for p in ("com", "lpt") for i in range(1, 10)}   # 윈도우에서 폴더 이름으로 못 쓰는 것
 STALE = 10.0      # 감독 프로세스의 살아 있음 표시(beat)가 이보다 오래되면 죽은 것으로 본다 (초)
 PLAN_TTL = 2.0    # 단계 판단을 다시 하지 않고 쓰는 시간 (초)
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 PPTX = "slides_ko.pptx"
 TERMS = "terms_ko.txt"
 
 OUTPUT_LABELS = {
-    "slides_en.pptx": ("영문 강의자료", "번역하고 레이아웃을 보정한 PPTX"),
+    "slides_en.pptx": ("영문 강의자료", "PowerPoint에서 고칠 수 있는 PPTX"),
+    "slides_ko_video.pptx": ("한국어 강의자료", "영상 화면에서 되살린 PPTX"),
     "out/out_en_ink_dub.mp4": ("영어 음성", "영문 화면 + 옮긴 필기 + 영어 자막 + 영어 음성"),
     "out/out_en_ink_dub_bg.mp4": ("영어 음성 + 원래 소리", "영문 화면 + 옮긴 필기 + 영어 자막 + 영어 음성, 원래 강의 소리를 작게 깐 것"),
     "out/out_en_ink_subs.mp4": ("자막만", "영문 화면 + 옮긴 필기 + 영어 자막, 소리는 원래 강의"),
@@ -45,13 +47,17 @@ OUTPUT_LABELS = {
 
 # 단계마다 화면에서 펼쳐 볼 수 있는 결과: (차시 폴더 안의 경로나 무늬, 이름, 설명). 없는 파일은 화면에 나오지 않는다.
 STEP_RESULTS = {
+    "view": [("work/view/check.jpg", "찾은 영역과 펜 색", "초록 테두리가 슬라이드, 왼쪽 위 네모가 펜 색"),
+             ("work/view/frame.jpg", "확인한 화면", "영역과 펜 색을 확인할 때 쓰는 영상의 한 장면")],
+    "deck": [("slides_en.pptx", "영문 강의자료", "화면에서 읽은 글을 번역해 만든 PPTX"),
+             ("slides_ko_video.pptx", "한국어 강의자료", "영상 화면에서 되살린 원래 강의자료")],
     "pptx": [("slides_en.pptx", "영문 강의자료", "번역하고 레이아웃을 보정한 PPTX"),
              ("work/pptx/translate.csv", "문단별 번역", "원문과 번역문"),
              ("work/pptx/fix.csv", "레이아웃 보정 기록", "넘친 글상자를 어떻게 맞췄는지")],
     "slides": [("ko/*", "한국어 슬라이드", "강의자료를 슬라이드마다 내보낸 그림")],
     "timeline": [("timeline.csv", "페이지 시간표", "몇 초에 몇 페이지가 떠 있는지"),
                  ("work/check/*.jpg", "구간별 확인 그림", "영상 화면과, 같은 페이지로 판단한 슬라이드")],
-    "pages": [("pages/*.png", "페이지별 화면", "필기가 가장 적은 순간의 영상 화면")],
+    "pages": [("pages/*.png", "페이지별 화면", "필기를 지운 영상 화면")],
     "lines": [("work/lines/*.json", "글자 줄 위치", "페이지마다 찾은 줄의 자리와 글자")],
     "spec": [("work/spec/*_en.png", "써넣어 본 화면", "번역을 줄 자리에 넣어 본 것"),
              ("work/spec/*_lines.png", "줄 번호를 표시한 화면", "번역을 요청할 때 함께 보낸 그림"),
@@ -187,12 +193,13 @@ class Jobs:
         self.run_all = run_all
         self.inputs = [
             dict(kind="video", file=video, label="강의 영상", accept=".mp4", required=True),
-            dict(kind="slides", file=PPTX, label="한국어 강의자료", accept=".pptx", required=True),
+            dict(kind="slides", file=PPTX, label="한국어 강의자료", accept=".pptx", required=False),   # 없으면 영상 화면에서 만든다
             dict(kind="terms", file=TERMS, label="용어 힌트", accept=".txt", required=False),
         ]
         self.lock = threading.RLock()        # 대기 줄과 지금 띄운 감독 프로세스
         self.plan_lock = threading.Lock()
         self.plans = {}                      # 차시 이름 → (판단한 시각, 결과)
+        self.lengths = {}                    # 영상 파일 → 길이(초)
         self.queue = []
         self.proc, self.proc_name = None, None
 
@@ -220,11 +227,16 @@ class Jobs:
         spec = next((s for s in self.inputs if s["kind"] == kind), None)
         if spec is None:
             raise Refused(f"없는 입력 종류입니다: {kind}", 404)
-        if self.run_state(name)[0] or name in self.queue:
-            raise Refused("실행 중이거나 대기 중인 차시의 입력은 바꿀 수 없습니다.")
         dest = lesson / spec["file"]
-        if dest.exists():
-            raise Refused(f"{spec['label']}은(는) 이미 있습니다. 입력을 바꾸려면 새 차시를 만듭니다.")
+
+        def check():
+            if self.run_state(name)[0] or name in self.queue:
+                raise Refused("실행 중이거나 대기 중인 차시의 입력은 바꿀 수 없습니다.")
+            if kind == "slides" and self.run_all.from_video(lesson) and self.run_all.exists(lesson, "timeline.csv"):
+                raise Refused("강의자료 없이 영상만으로 만들기 시작한 차시입니다. 강의자료를 쓰려면 새 차시를 만듭니다.")
+            if dest.exists():
+                raise Refused(f"{spec['label']}은(는) 이미 있습니다. 입력을 바꾸려면 새 차시를 만듭니다.")
+        check()
         part = dest.with_name(dest.name + ".part")
         size = 0
         try:
@@ -235,21 +247,109 @@ class Jobs:
             why = "빈 파일입니다." if size == 0 else check_upload(kind, part)
             if why:
                 raise Refused(why, 400)
-            os.replace(part, dest)
+            with self.lock:                # 올리는 사이에 실행이 시작됐을 수 있다
+                check()
+                os.replace(part, dest)
         finally:
             part.unlink(missing_ok=True)   # 올리다 끊겼거나 맞지 않는 파일
         self.plans.pop(name, None)
         return dest.stat().st_size
 
     def missing_inputs(self, lesson):
-        """실행하려면 더 올려야 하는 입력의 이름. 강의자료는 손으로 준비한 ko 폴더와 screen_spec.json으로 대신할 수 있다."""
-        ex = self.run_all.exists
-        missing = []
-        if not ex(lesson, self.video):
-            missing.append("강의 영상")
-        if not ex(lesson, PPTX) and not (ex(lesson, "ko/") and ex(lesson, "screen_spec.json")):
-            missing.append("한국어 강의자료")
-        return missing
+        """실행하려면 더 올려야 하는 입력의 이름. 강의자료가 없으면 영상 화면에서 만들므로 영상만 있으면 된다."""
+        return [] if self.run_all.exists(lesson, self.video) else ["강의 영상"]
+
+    def steps(self, lesson):
+        """이 차시의 단계 목록. 강의자료가 있는지에 따라 다르다."""
+        return self.run_all.steps_for(self.video, (lesson / TERMS).is_file(), video_only=self.run_all.from_video(lesson))
+
+    # ---------- 화면 영역과 펜 색 (view.json) ----------
+
+    def length(self, lesson):
+        """강의 영상의 길이(초). 알 수 없으면 None."""
+        p = lesson / self.video
+        if not has_file(p):
+            return None
+        key = (str(p), p.stat().st_size)
+        if key not in self.lengths:
+            try:
+                got = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(p)],
+                                     capture_output=True, text=True, timeout=20, **NO_WINDOW)
+                self.lengths[key] = float(got.stdout.strip())
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                self.lengths[key] = None
+        return self.lengths[key]
+
+    def frame(self, name, t):
+        """영상의 한 장면 (JPEG). 영역과 펜 색을 고칠 때 보여 준다."""
+        lesson = self.dir(name)
+        try:
+            got = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, t):.2f}", "-i", str(lesson / self.video), "-frames:v", "1",
+                                  "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "2", "-"], capture_output=True, timeout=30, **NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired):
+            got = None
+        if not got or not got.stdout:
+            raise Refused("영상에서 이 시각의 장면을 읽지 못했습니다.", 404)
+        return got.stdout
+
+    def view_json(self, lesson):
+        """view.json의 내용. 손으로 쓴 파일에 빠진 항목은 단계들(view.load)과 똑같이 채운다. 없거나 잘못된 파일이면 None."""
+        path, view = lesson / "view.json", self.view_module()
+        if not path.is_file() or view.problem(path):
+            return None
+        return {**view.DEFAULT, **json.loads(read_bytes(path).decode("utf-8-sig"))}
+
+    def view_module(self):
+        """scripts/view.py. 불러올 때 지금 폴더의 view.json을 읽는 모듈이라 쓸 때 불러온다."""
+        import view
+        return view
+
+    def screen(self, lesson, steps):
+        """화면 영역과 펜 색. view 단계가 아직 끝나지 않았거나, 이 단계가 생기기 전에 만든 차시면 None."""
+        data = self.view_json(lesson)
+        if data is None or next((s["state"] for s in steps if s["name"] == "view"), "") != "done":
+            return None
+        image = lesson / "work" / "view" / "frame.jpg"
+        return {"frame": data["frame"], "slide": data["slide"], "cover": data.get("cover", []), "pens": data.get("pens", []),
+                "checked": bool(data.get("checked")), "length": self.length(lesson), "mark": image.stat().st_mtime_ns if has_file(image) else None}
+
+    def save_screen(self, name, new):
+        """사람이 확인하거나 고친 영역과 펜 색을 적는다. 값이 바뀌었으면 다음 실행에서 그 값을 쓰는 단계들을 다시 한다."""
+        lesson = self.dir(name)
+        if self.run_state(name)[0] or name in self.queue:
+            raise Refused("실행 중이거나 대기 중에는 고칠 수 없습니다. 멈춘 뒤에 고칩니다.")
+        data = self.view_json(lesson)
+        if data is None:
+            raise Refused("아직 영역을 찾지 않았거나 view.json을 읽을 수 없습니다.")
+        W, H = data["frame"]
+
+        def rect(r, least):
+            x, y, w, h = (int(round(float(v))) for v in r)
+            x, y = min(max(0, x), W), min(max(0, y), H)
+            w, h = min(w, W - x), min(h, H - y)
+            if w < least or h < least:
+                raise ValueError
+            return [x, y, w, h]
+
+        try:
+            slide = rect(new["slide"], 100)
+            cover = [rect(r, 8) for r in new.get("cover", [])][:8]
+            colors = [[min(255, max(0, int(v))) for v in p["color"]] for p in new.get("pens", [])][:6]
+            if any(len(c) != 3 for c in colors):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            raise Refused("영역이나 펜 색의 값이 맞지 않습니다.", 400) from None
+        named = {tuple(p["color"]): p.get("name") for p in data.get("pens", [])}
+        if any(tuple(c) not in named for c in colors):
+            view = self.view_module()
+            named.update({tuple(c): view.color_name(c) for c in colors if tuple(c) not in named})
+        self.run_all.remember_view(lesson, [st["name"] for st in self.steps(lesson) if st.get("view") and all(self.run_all.exists(lesson, m) for m in st["makes"])],
+                                   missing_only=True)
+        data.update(slide=slide, cover=cover, pens=[{"name": named[tuple(c)], "color": c} for c in colors], checked=True)
+        tmp = lesson / "view.json.tmp"
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, lesson / "view.json")
+        self.plans.pop(name, None)
 
     # ---------- 실행 ----------
 
@@ -355,7 +455,7 @@ class Jobs:
             return {"name": st["name"], "title": st["title"], "api": bool(st.get("api")), "state": state, "reason": reason}
 
         with self.plan_lock:
-            steps = ra.steps_for(self.video, (lesson / TERMS).is_file())
+            steps = self.steps(lesson)
             if not compute:   # 서버를 다시 켠 뒤 처음 보는, 실행 중인 차시: 단계 목록만 안다
                 return [row(st, "pending", "") for st in steps], [], [st["name"] for st in steps]
             args = argparse.Namespace(from_=None, to=None, only=None, force=False, redo_api=False)
@@ -462,11 +562,13 @@ class Jobs:
 
         # 결과 파일은 그것을 만드는 단계가 끝난 뒤에만 내준다 (쓰다 만 영상을 내주지 않게)
         step_state = {s["name"]: s["state"] for s in steps}
-        maker = {m: st["name"] for st in self.run_all.steps_for(self.video, False) for m in st["makes"]}
+        maker = {m: st["name"] for st in self.steps(lesson) for m in st["makes"] + st.get("also", [])}
         outputs = []
         for rel in self.run_all.FINAL:
+            if rel not in maker:   # 이 차시에서는 만들지 않는 것
+                continue
             p = lesson / rel
-            ready = has_file(p) and step_state.get(maker.get(rel)) == "done"
+            ready = has_file(p) and step_state.get(maker[rel]) == "done"
             label, note = OUTPUT_LABELS.get(rel, (rel, ""))
             outputs.append({"file": rel, "label": label, "note": note, "kind": "video" if rel.endswith(".mp4") else "file",
                             "ready": ready, "size": p.stat().st_size if ready else None})
@@ -480,7 +582,8 @@ class Jobs:
             log = {"which": "run", "title": "전체 실행 로그", "text": tail(lesson / "work" / "web" / "run.log", 14 if active else 40)}
 
         out.update(steps=steps, problems=[] if active else problems, missing=missing, inputs=inputs, outputs=outputs,
-                   run=run, log=log, editable=not active and not position,
+                   run=run, log=log, editable=not active and not position, screen=self.screen(lesson, steps),
+                   from_video=self.run_all.from_video(lesson),
                    has_run_log=(lesson / "work" / "web" / "run.log").is_file())
         return out
 
@@ -500,7 +603,7 @@ class Jobs:
         if which == "run":
             path = lesson / "work" / "web" / "run.log"
         else:
-            if which not in [st["name"] for st in self.run_all.steps_for(self.video, False)]:
+            if which not in [st["name"] for st in self.steps(lesson)]:
                 raise Refused(f"없는 단계입니다: {which}", 404)
             path = self.step_log(lesson, which)
         if path is None or not path.is_file():

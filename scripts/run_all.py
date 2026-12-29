@@ -18,12 +18,14 @@
     slides_ko.pptx     한국어 강의자료. 이것이 있으면 영문 강의자료(slides_en.pptx), 슬라이드 그림(ko\\),
                        화면 번역 사양(screen_spec.json)을 여기서부터 만든다
     terms_ko.txt       전사할 때 주는 용어 힌트 (없어도 된다)
-  slides_ko.pptx가 없으면 pptx, slides, spec 단계는 하지 않고, 손으로 준비한 것을 쓴다:
-    ko\\                한국어 강의자료를 슬라이드마다 그림으로 내보낸 것
-    screen_spec.json   화면에 써넣을 영어 문장 (render_en.py 설명 참고)
+  slides_ko.pptx가 없으면 영상만 보고 만든다. 화면에서 페이지를 나누고 글을 읽어 번역한 뒤, 그것으로 강의자료(slides_en.pptx)도 만든다.
+    (예전처럼 손으로 준비한 ko\\ 폴더와 screen_spec.json이 있으면 그것을 쓴다)
+  view.json            슬라이드가 화면의 어디에 있고 무슨 색 펜을 쓰는지. view 단계가 영상을 보고 만든다.
+                       틀렸으면 고친 뒤 다시 실행한다. 영향을 받는 단계만 다시 한다
 
 끝나면 생기는 것:
-    slides_en.pptx              영문 강의자료 (slides_ko.pptx가 있을 때)
+    slides_en.pptx              영문 강의자료
+    slides_ko_video.pptx        영상에서 되살린 한국어 강의자료 (slides_ko.pptx 없이 영상만 있을 때)
     out\\out_en_ink_dub.mp4      영문 화면 + 옮긴 필기 + 영어 자막 + 영어 음성
     out\\out_en_ink_dub_bg.mp4   위와 같고, 원래 강의 소리를 작게 깐 것
     out\\out_en_ink_subs.mp4     영문 화면 + 옮긴 필기 + 영어 자막, 소리는 원래 강의
@@ -35,7 +37,7 @@
       (다시 실행했는데 결과가 전과 같으면 뒤 단계는 건드리지 않는다)
     - API를 쓰는 단계(pptx, spec, translate, say, pairs)는 이미 받은 결과를 그대로 쓰고, 빠진 것만 새로 요청한다.
       처음부터 다시 받으려면 --redo-api를 붙인다. (사람이 고친 screen_spec.json, align_spec.json도 다시 만들어지니 주의)
-    - 영문 강의자료(slides_en.pptx)와 ko\\ 폴더의 그림은 이미 있으면 --from, --force로도 다시 만들지 않는다.
+    - view.json, 강의자료를 번역한 slides_en.pptx, ko\\ 폴더의 그림은 이미 있으면 --from, --force로도 다시 만들지 않는다.
       사람이 고친 번역과 손으로 내보낸 그림을 덮어쓰지 않기 위해서다. 다시 만들려면 --only pptx (그림은 폴더를 비운 뒤 --only slides).
     - 한 단계가 실패하면 새 단계를 시작하지 않고, 이미 돌던 단계가 끝나면 멈춘다. 고친 뒤 같은 명령을 다시 실행하면 그 단계부터 이어서 한다.
 
@@ -61,36 +63,70 @@ sys.path.insert(0, str(SCRIPTS))
 DELAY = "4"      # move_ink: 학생 화면을 늦춰 내보내는 시간(초). 4차 미팅에서 정한 값
 BG = "0.15"      # dub: 원래 강의 소리를 깔아 두는 크기. 4차 미팅에서 쓴 값
 PPTX = "slides_ko.pptx"
+VIEW_CHANGED = "슬라이드 영역이나 펜 색이 바뀜"
 EXTRA = ("screen", "subs", "dub_video")   # 필기를 옮기지 않은 예전 형태의 영상을 만드는 단계. --extra를 주거나 이름을 골랐을 때만 한다
 
 
-def steps_for(video, has_terms, extra=False):
+def from_video(lesson):
+    """강의자료 없이 영상만으로 만드는 차시인지. (손으로 준비한 ko 폴더가 있으면 그것을 쓴다)"""
+    return not exists(lesson, PPTX) and not exists(lesson, "ko/")
+
+
+def steps_for(video, has_terms, extra=False, video_only=False):
     """단계 목록. needs는 이 단계가 읽는 것, makes는 만드는 것 (폴더는 끝에 /).
     needs를 만드는 단계가 끝나야 시작한다. after: 결과가 바뀌어도 다시 할 필요는 없지만, 함께 돌 때는 끝나기를 기다릴 단계.
     spare: 다른 단계가 쓰고 남는 코어로 돈다. 나눠서 언제든 할 수 있는 큰 계산을, 순서가 정해진 단계들 사이의 빈 시간에 채워 넣는다.
     also: 함께 만드는 것. 결과가 바뀌었는지는 이것까지 보지만, 없어도 끝난 단계로 친다 (예전 차시에는 없는 것도 있다).
-    optional: 이 입력이 없으면 단계를 하지 않는다. api: Claude API를 쓴다. keep: 결과가 있으면 --from/--force로도 다시 하지 않는다."""
+    optional: 이 입력이 없으면 단계를 하지 않는다. api: Claude API를 쓴다. keep: 결과가 있으면 --from/--force로도 다시 하지 않는다.
+    view: 슬라이드 영역과 펜 색(view.json)에 따라 결과가 달라진다. 결과를 만든 뒤에 그 값이 바뀌었으면 다시 한다.
+    video_only: 강의자료 없이 영상만 있을 때의 단계 (from_video로 정한다)."""
     v = video
-    steps = [
-        dict(name="pptx", title="강의자료를 영어로 번역하고 레이아웃 보정",
-             script="translate_slides.py", args=[],
-             needs=[PPTX], makes=["slides_en.pptx"], api=True, optional=PPTX, keep=True, modules=["lxml"]),
-        dict(name="slides", title="강의자료를 슬라이드마다 그림으로 내보내기",
-             script="export_slides.py", args=[],
-             needs=[PPTX], makes=["ko/"], optional=PPTX, keep=True),
-        dict(name="timeline", title="몇 초에 몇 페이지가 떠 있는지 표 만들기",
-             script="build_timeline.py", args=["--video", v, "--slides", "ko"],
-             needs=[v, "ko/"], makes=["timeline.csv"]),
-        dict(name="pages", title="페이지마다 필기가 가장 적은 화면 뽑기",
-             script="extract_pages.py", args=["--video", v],
-             needs=[v, "timeline.csv"], makes=["pages/"]),
+    view = dict(name="view", title="영상에서 슬라이드 영역과 펜 색 찾기",
+                script="find_view.py", args=["--video", v, "--redo"],
+                needs=[v], makes=["view.json"], keep=True)
+    if video_only:      # 화면에서 페이지와 글을 읽어 번역하고, 그것으로 강의자료를 만든다
+        front = [
+            view,
+            dict(name="timeline", title="화면을 보고 페이지를 나눠, 몇 초에 몇 페이지가 떠 있는지 표 만들기",
+                 script="find_pages.py", args=["--video", v],
+                 needs=[v], after=["view"], makes=["timeline.csv"], view=True),
+            dict(name="pages", title="페이지마다 필기를 지운 화면 만들기",
+                 script="extract_pages.py", args=["--video", v, "--builds"],
+                 needs=[v, "timeline.csv"], makes=["pages/"], view=True),
+        ]
+        spec = dict(name="spec", title="화면의 글을 읽어 영어로 번역하기",
+                    script="screen/make_spec.py", args=["--screen-only"],
+                    needs=["pages/", "work/lines/"], makes=["screen_spec.json"], api=True, modules=["anthropic"])
+        deck = [dict(name="deck", title="화면에서 읽은 글과 번역으로 강의자료(PPTX) 만들기",
+                     script="build_deck.py", args=[],
+                     needs=["pages/", "work/lines/", "screen_spec.json"], makes=["slides_en.pptx"], also=["slides_ko_video.pptx"])]
+    else:
+        front = [       # pptx, slides는 영상이 없어도 된다. live_lesson.py가 수업 전에 --to slides로 부르므로 view보다 앞에 둔다
+            dict(name="pptx", title="강의자료를 영어로 번역하고 레이아웃 보정",
+                 script="translate_slides.py", args=[],
+                 needs=[PPTX], makes=["slides_en.pptx"], api=True, optional=PPTX, keep=True, modules=["lxml"]),
+            dict(name="slides", title="강의자료를 슬라이드마다 그림으로 내보내기",
+                 script="export_slides.py", args=[],
+                 needs=[PPTX], makes=["ko/"], optional=PPTX, keep=True),
+            view,
+            dict(name="timeline", title="몇 초에 몇 페이지가 떠 있는지 표 만들기",
+                 script="build_timeline.py", args=["--video", v, "--slides", "ko"],
+                 needs=[v, "ko/"], after=["view"], makes=["timeline.csv"], view=True),
+            dict(name="pages", title="페이지마다 필기를 지운 화면 만들기",
+                 script="extract_pages.py", args=["--video", v],
+                 needs=[v, "timeline.csv"], makes=["pages/"], view=True),
+        ]
+        spec = dict(name="spec", title="영문 강의자료의 문장을 화면 줄 자리에 맞춘 번역 사양 만들기",
+                    script="screen/make_spec.py", args=[],
+                    needs=["pages/", "work/lines/", PPTX, "slides_en.pptx"], makes=["screen_spec.json"],
+                    api=True, optional=PPTX, modules=["anthropic", "lxml"])
+        deck = []
+    steps = front + [
         dict(name="lines", title="화면에서 글자 줄 위치 찾기",
-             script="screen/detect_lines.py", args=["pages", "work/lines"],
-             needs=["pages/"], makes=["work/lines/"], tools=["tesseract"], mkdirs=["work"]),
-        dict(name="spec", title="영문 강의자료의 문장을 화면 줄 자리에 맞춘 번역 사양 만들기",
-             script="screen/make_spec.py", args=[],
-             needs=["pages/", "work/lines/", PPTX, "slides_en.pptx"], makes=["screen_spec.json"],
-             api=True, optional=PPTX, modules=["anthropic", "lxml"]),
+             script="screen/detect_lines.py", args=["pages", "work/lines", "--ask"],
+             needs=["pages/"], makes=["work/lines/"], tools=["tesseract"], mkdirs=["work"], api=True, modules=["anthropic"]),
+        spec,
+        *deck,
         dict(name="render", title="번역을 원본 줄 자리에 써넣은 영문 화면 만들기",
              script="screen/render_en.py", args=["pages", "work/lines", "screen_spec.json", "prepared_en"],
              needs=["pages/", "work/lines/", "screen_spec.json"], makes=["prepared_en/", "pages_ko/"]),
@@ -109,7 +145,7 @@ def steps_for(video, has_terms, extra=False):
              tools=["ffmpeg"], modules=["kokoro_onnx", "soundfile"]),
         dict(name="ink", title="필기를 획 단위로 떼어 내기",
              script="ink_events.py", args=["--video", v, "--no-speech"],
-             needs=[v, "pages_ko/", "prepared_en/", "work/lines/"], makes=["ink/events.json"]),
+             needs=[v, "pages_ko/", "prepared_en/", "work/lines/"], makes=["ink/events.json"], view=True),
         dict(name="ink_table", title="획마다 그때의 말을 붙여 표 만들기",
              script="ink_events.py", args=["--table-only"],
              needs=["ink/events.json", "subs/ko.json", "subs/en.json"], makes=["ink/events.csv"]),
@@ -118,10 +154,10 @@ def steps_for(video, has_terms, extra=False):
              needs=["pages/", "work/lines/", "screen_spec.json"], makes=["align_spec.json"], api=True, modules=["anthropic"]),
         dict(name="align", title="짝마다 양쪽 화면에서의 위치 기록 (대응표)",
              script="screen/align_phrases.py", args=[],   # 필기 목록(ink)이 있으면 획마다 어느 구를 가리키는지도 적는다
-             needs=["pages/", "work/lines/", "screen_spec.json", "align_spec.json"], after=["ink"], makes=["align/"]),
+             needs=["pages/", "work/lines/", "screen_spec.json", "align_spec.json"], after=["ink"], makes=["align/"], view=True),
         dict(name="move", title="필기를 영어 구 자리로 옮겨 그리기",
              script="move_ink.py", args=["--video", v, "--delay", DELAY],
-             needs=[v, "pages_ko/", "prepared_en/", "ink/events.json", "align/"], makes=["out/out_en_ink.mp4"], tools=["ffmpeg"]),
+             needs=[v, "pages_ko/", "prepared_en/", "ink/events.json", "align/"], makes=["out/out_en_ink.mp4"], tools=["ffmpeg"], view=True),
         dict(name="ink_subs", title="필기를 옮긴 영상에 영어 자막 입히기",
              script="burn_subs.py", args=["--subs", "subs/en.srt", "--video", "out/out_en_ink.mp4", "--out", "out/out_en_ink_subs.mp4"],
              needs=["subs/en.srt", "out/out_en_ink.mp4"], makes=["out/out_en_ink_subs.mp4"], tools=["ffmpeg"]),
@@ -145,7 +181,7 @@ def steps_for(video, has_terms, extra=False):
     return steps
 
 
-FINAL = ["slides_en.pptx", "out/out_en_ink_dub.mp4", "out/out_en_ink_dub_bg.mp4", "out/out_en_ink_subs.mp4"]
+FINAL = ["slides_en.pptx", "slides_ko_video.pptx", "out/out_en_ink_dub.mp4", "out/out_en_ink_dub_bg.mp4", "out/out_en_ink_subs.mp4"]
 
 
 # ---------- 상태 확인 ----------
@@ -164,14 +200,48 @@ def page_names(folder, suffix):
 
 def load_json(path):
     try:
-        return json.load(open(path, encoding="utf-8"))
+        return json.load(open(path, encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
 
 
+VIEW_MARKS = "work/run_all/view.json"     # 단계마다, 결과를 만들 때의 view.json 값
+
+
+def view_mark(lesson):
+    """view.json에서 결과를 바꾸는 값들. (사람이 확인했는지나 펜 이름은 바뀌어도 다시 할 필요가 없다)"""
+    data = load_json(lesson / "view.json") or {}
+    return json.dumps([data.get("frame"), data.get("slide"), data.get("cover"), [p.get("color") for p in data.get("pens", [])]])
+
+
+def remember_view(lesson, names, missing_only=False, mark=None):
+    """이 단계들의 결과가 지금의 view.json으로 만든 것이라고 적어 둔다. missing_only: 이미 적힌 단계는 그대로 둔다 (view.json을 고치기 직전에 부른다).
+    mark: 단계를 시작할 때의 값. 도는 동안 view.json이 바뀌었으면 결과는 예전 값으로 만든 것이다."""
+    path, now_ = lesson / VIEW_MARKS, mark or view_mark(lesson)
+    marks = load_json(path) or {}
+    marks.update({n: now_ for n in names if not (missing_only and n in marks)})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(marks, indent=1), encoding="utf-8")
+
+
+def line_boxes(lesson, name):
+    """한 페이지의 글자 줄 자리."""
+    return [[l["x0"], l["y0"], l["x1"], l["y1"]] for l in load_json(lesson / "work/lines" / f"{name}.json") or []]
+
+
+def moved_lines(lesson):
+    """번역 사양을 받은 뒤에 줄 자리가 달라진 페이지. 슬라이드 영역을 고쳤거나 페이지가 다르게 나뉘어, 받아 둔 번역의 줄 번호가 맞지 않는다."""
+    out = []
+    for name, old in (load_json(lesson / "work/spec/lines.json") or {}).items():
+        if not (lesson / "work/lines" / f"{name}.json").is_file(): continue
+        new = line_boxes(lesson, name)
+        if len(old) != len(new) or any(abs(a - b) > 3 for p, q in zip(old, new) for a, b in zip(p, q)): out.append(name)
+    return out
+
+
 def pairs_pending(lesson):
     """짝 목록을 아직 받지 않은 페이지를 (받아야 하는 페이지, 아직 알 수 없는 페이지)로 돌려준다.
-    표지처럼 파란 배경인 페이지는 make_pairs.py가 건너뛰므로 뺀다. 화면 그림(pages)이 아직 없으면 알 수 없다."""
+    표지처럼 바탕이 펜과 같은 색인 페이지는 make_pairs.py가 건너뛰므로 뺀다. 화면 그림(pages)이 아직 없으면 알 수 없다."""
     spec = load_json(lesson / "screen_spec.json")
     if spec is None:
         return [], []
@@ -183,7 +253,9 @@ def pairs_pending(lesson):
         import cv2
         import numpy as np
         sys.path.insert(0, str(SCRIPTS / "screen"))
-        from make_pairs import is_blue_page
+        import view
+        from make_pairs import no_ink_page
+        pens = view.pens_of(view.load(lesson))
     except Exception:   # noqa: BLE001
         return left, []
     todo, unknown = [], []
@@ -192,16 +264,29 @@ def pairs_pending(lesson):
         img = cv2.imdecode(np.fromfile(str(f), dtype=np.uint8), cv2.IMREAD_COLOR) if f.is_file() else None
         if img is None:
             unknown.append(n)
-        elif not is_blue_page(img):
+        elif not no_ink_page(img, pens):
             todo.append(n)
     return todo, unknown
 
 
 def spec_pending(lesson):
-    """화면 번역 사양에 아직 없는 페이지. (영어로 바꿀 문단이 없어 건너뛴 페이지는 뺀다)"""
+    """화면 번역 사양에 아직 없는 페이지. (영어로 바꿀 문단이 없어 건너뛴 페이지와, 하나씩 나타나는 슬라이드의 덜 나타난 페이지는 뺀다)"""
     spec = load_json(lesson / "screen_spec.json") or {}
     skipped = set(load_json(lesson / "work/spec/skipped.json") or [])
-    return sorted(page_names(lesson / "pages", ".png") - set(spec) - skipped)
+    done = (set(spec) | skipped) - set(moved_lines(lesson))
+    return sorted(page_names(lesson / "pages", ".png") - done - set(load_json(lesson / "pages/builds.json") or {}))
+
+
+def lines_pending(lesson):
+    """한글 줄을 아직 물어보지 않은 페이지 (detect_lines.py --ask와 같은 기준: 같은 화면으로 받은 답이 있으면 묻지 않는다)."""
+    import cv2
+    import numpy as np
+    out = []
+    for n in sorted(page_names(lesson / "pages", ".png") - set(load_json(lesson / "pages/builds.json") or {})):
+        old = load_json(lesson / "work/lines_asked" / f"{n}.json")
+        img = cv2.imdecode(np.fromfile(str(lesson / "pages" / f"{n}.png"), dtype=np.uint8), cv2.IMREAD_COLOR) if old else None
+        if img is None or old.get("image") != hashlib.sha1(img.tobytes()).hexdigest(): out.append(n)
+    return out
 
 
 def needs_api(lesson, st):
@@ -210,23 +295,35 @@ def needs_api(lesson, st):
         return not exists(lesson, "align_spec.json") or bool(pairs_pending(lesson)[0])
     if st["name"] == "spec":
         return not exists(lesson, "screen_spec.json") or bool(spec_pending(lesson))
+    if st["name"] == "lines":
+        return not exists(lesson, "work/lines/") or bool(lines_pending(lesson))
     return not all(exists(lesson, m) for m in st["makes"])
 
 
 def unfinished(lesson):
-    """지난 실행에서 끝까지 가지 못한 단계. 결과 파일이 있어도 쓰다 만 것일 수 있으므로 다시 실행한다."""
+    """지난 실행에서 끝까지 가지 못한 단계. 결과 파일이 있어도 쓰다 만 것일 수 있으므로 다시 실행한다.
+    차례가 오기 전에 실행이 멈춘 단계(pending)도, 앞 단계의 결과가 이미 바뀌었으면 넣는다. 다시 실행하면 앞 단계는 그대로라서 바뀐 줄 모르기 때문이다."""
     prev = load_json(lesson / "work" / "run_all" / "status.json") or {}
-    return {s["name"]: s["state"] for s in prev.get("steps", []) if s.get("state") in ("running", "failed", "stopped")}
+    steps = [s for s in prev.get("steps", []) if s.get("state")]
+    out = {s["name"]: s["state"] for s in steps if s["state"] in ("running", "failed", "stopped")}
+    redone = set(out) | {s["name"] for s in steps if s.get("new")}
+    out.update({s["name"]: "pending" for s in steps if s["state"] == "pending" and (s.get("owed") or redone & set(s.get("up", [])))})
+    return out
 
 
 def step_done(lesson, st, broken=()):
     """이 단계의 결과가 모두 있는지. (있다, 없으면 이유)"""
     if st["name"] in broken:
         return False, "지난 실행에서 끝나지 않음"
+    if st["name"] == "view" and not exists(lesson, "view.json") and exists(lesson, "timeline.csv"):
+        # view 단계가 생기기 전에 만든 차시면 그대로 둔다 (1주 1차시의 영역과 파란 펜을 쓴다: view.py의 DEFAULT). 찾은 값으로 만들던 차시에서 지운 것이면 다시 찾는다
+        if all(m == view_mark(lesson) for m in (load_json(lesson / VIEW_MARKS) or {}).values()): return True, ""
     for rel in st["makes"]:
         if not exists(lesson, rel):
             return False, f"{rel} 없음"
     name = st["name"]
+    if st.get("view") and (load_json(lesson / VIEW_MARKS) or {}).get(name, view_mark(lesson)) != view_mark(lesson):
+        return False, VIEW_CHANGED
     if name == "lines":     # 페이지마다 줄 위치 파일이 있어야 한다
         miss = page_names(lesson / "pages", ".png") - page_names(lesson / "work/lines", ".json")
         if miss:
@@ -236,7 +333,10 @@ def step_done(lesson, st, broken=()):
         miss = set(spec) - page_names(lesson / "prepared_en", ".png")
         if miss:
             return False, f"영문 화면이 없는 페이지: {', '.join(sorted(miss))}"
-    if name == "spec" and exists(lesson, PPTX):
+        miss = page_names(lesson / "pages", ".png") - page_names(lesson / "pages_ko", ".png")
+        if miss:            # 번역할 글이 없는 페이지도 알아볼 수 있어야, 그 페이지에서 앞 페이지의 영문 화면이 남지 않는다
+            return False, f"기준 화면이 없는 페이지: {', '.join(sorted(miss))}"
+    if name == "spec" and (exists(lesson, PPTX) or from_video(lesson)):
         left = spec_pending(lesson)
         if left:
             return False, f"번역 사양에 없는 페이지: {', '.join(left)}"
@@ -303,7 +403,7 @@ def depends(a, b):
 
 def waits_for(a, b):
     """단계 a를 시작하려면 단계 b가 끝나야 하는지."""
-    return b["name"] in a.get("after", ()) or depends(a, b)
+    return b["name"] in a.get("after", ()) or depends(a, b) or (b["name"] == "view" and bool(a.get("view")))
 
 
 # ---------- 실행 계획 ----------
@@ -335,7 +435,7 @@ def plan(lesson, steps, args):
             if forced and not (st.get("keep") and done):
                 st.update(run=True, kind="forced", reason="--force" if args.force else f"--from {args.from_}")
             elif not done:
-                st.update(run=True, kind="missing", reason=why)
+                st.update(run=True, kind="view" if why == VIEW_CHANGED else "missing", reason=why)
             else:
                 up = [b["name"] for b in todo if depends(st, b)]
                 if up and not st.get("keep"):
@@ -357,8 +457,7 @@ def preflight(lesson, steps, todo, video, redo_api=False):
     """실행하기 전에 빠진 것을 한꺼번에 알려 준다. (긴 단계를 돌린 뒤에야 멈추는 일을 막는다)"""
     problems = []
     made_before = set()
-    hints = {"ko/": f"한국어 강의자료를 슬라이드마다 그림으로 내보내 ko 폴더에 넣거나, {PPTX}를 넣는다",
-             "screen_spec.json": f"화면에 써넣을 영어 문장을 적은 파일이 필요하다. {PPTX}를 넣으면 만들어 준다",
+    hints = {"screen_spec.json": f"화면에 써넣을 영어 문장을 적은 파일이 필요하다. {PPTX}를 넣으면 만들어 준다",
              video: "강의 영상이 필요하다 (이름이 다르면 --video)"}
     for st in steps:
         if st in todo:
@@ -440,6 +539,7 @@ class Status:
             "options": {k: getattr(args, k) for k in ("video", "from_", "to", "only", "force", "redo_api")},
             "steps": [{"name": s["name"], "title": s["title"], "state": state(s),
                        "reason": s["reason"], "command": show(command(s, args), lesson) if s in todo else None,
+                       "up": [b["name"] for b in todo if b is not s and depends(s, b)], "owed": s["name"] in broken, "new": False,
                        "started": None, "finished": None, "seconds": None, "returncode": None, "log": None}
                       for s in steps],
             "outputs": [],
@@ -533,6 +633,7 @@ def run_todo(lesson, steps, todo, args, status):
                 cmd = command(st, args)
                 log_path = status.dir / f"{steps.index(st) + 1:02d}_{st['name']}.log"
                 rec.update(state="running", started=now(), log=str(log_path.relative_to(lesson)).replace("\\", "/"))
+                st["mark"] = view_mark(lesson)
                 status.save()
                 print(f"\n[{count}/{len(todo)}] {st['name']}: {st['title']}\n    $ {show(cmd, lesson)}", flush=True)
                 running.append(st)
@@ -547,9 +648,10 @@ def run_todo(lesson, steps, todo, args, status):
                 continue
             running.remove(st)
             rec = status.step(st["name"])
+            if code == 0 and st.get("view"): remember_view(lesson, [st["name"]], mark=st["mark"])
             done, why = step_done(lesson, st)
             ok = code == 0 and done
-            rec.update(state="done" if ok else "failed", finished=now(), seconds=round(took, 1), returncode=code)
+            rec.update(state="done" if ok else "failed", finished=now(), seconds=round(took, 1), returncode=code, new=new)
             if ok:
                 if new:
                     changed.add(st["name"])
@@ -614,8 +716,11 @@ def main():
     lesson = Path(args.lesson).resolve()
     if not lesson.is_dir():
         raise SystemExit(f"차시 폴더가 없습니다: {lesson}")
+    if exists(lesson, "view.json"):
+        from view import problem
+        if problem(lesson / "view.json"): raise SystemExit(f"view.json을 읽을 수 없습니다: {problem(lesson / 'view.json')}. 고치거나, 지우고 다시 실행하면 새로 찾습니다.")
     named = [args.from_, args.to] + list(args.only or [])
-    steps = steps_for(args.video, (lesson / "terms_ko.txt").is_file(), args.extra or any(n in EXTRA for n in named))
+    steps = steps_for(args.video, (lesson / "terms_ko.txt").is_file(), args.extra or any(n in EXTRA for n in named), from_video(lesson))
     todo = plan(lesson, steps, args)
 
     print_list(lesson, steps, todo)

@@ -1,5 +1,5 @@
 """
-timeline.csv대로 영상 속 슬라이드를 영문 슬라이드로 바꾸고, 파란 펜 필기는 그대로 얹는다.
+timeline.csv대로 영상 속 슬라이드를 영문 슬라이드로 바꾸고, 펜 필기는 그대로 얹는다.
 
 사용법 (C:\\lecture 폴더에서):
     python compose_en.py --start 0 --end 624          처음 10분 24초만
@@ -18,8 +18,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-RECT = (376, 108, 893, 502)   # 영상 안 슬라이드 사각형: x, y, 너비, 높이
-SMALL = (446, 251)            # 페이지 확인용 축소 크기
+import view
+from frames import color_args
+from view import RECT, SMALL   # 영상 안 슬라이드 사각형, 페이지 확인용 축소 크기
+
 NEAR_BOUNDARY = 1.5           # 페이지가 바뀌는 시각 앞뒤 몇 초를 프레임 단위로 다시 확인할지
 LOW_SCORE = 0.5               # 이보다 낮으면 다른 페이지일 수 있으니 전체 페이지와 다시 비교
 
@@ -31,11 +33,6 @@ def imread_any(path):
 def page_number(path):
     nums = re.findall(r"\d+", path.stem)
     return int(nums[-1]) if nums else 0
-
-
-def blue_mask(bgr):
-    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    return cv2.inRange(hsv, (100, 90, 90), (130, 255, 255))
 
 
 def prep(bgr):
@@ -60,8 +57,10 @@ def load_timeline(path):
 
 def scores_against(frame_small, grays):
     """필기를 뺀 나머지 부분으로 각 페이지와의 상관계수를 계산한다."""
-    mask = cv2.dilate(blue_mask(frame_small), np.ones((3, 3), np.uint8))
+    mask = cv2.dilate(view.pen_mask(frame_small), np.ones((3, 3), np.uint8))
     keep = mask == 0
+    hidden = view.cover_mask(small=True)
+    if hidden is not None: keep &= ~hidden
     a = prep(frame_small)[keep]
     b = grays[:, keep]
     a = a - a.mean()
@@ -82,6 +81,7 @@ def main():
     args = ap.parse_args()
 
     x, y, w, h = RECT
+    hidden = view.cover_mask()
     segs = load_timeline(args.timeline)
     starts = [s[0] for s in segs]
     boundaries = starts[1:]
@@ -98,7 +98,7 @@ def main():
         en_img[p] = cv2.resize(en_raw[p], (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
         ko_rect = cv2.resize(ko_raw[p], (w, h), interpolation=cv2.INTER_AREA)
         # 원본 슬라이드에 원래 있던 파란 부분은 필기로 보지 않는다
-        ko_blue[p] = cv2.dilate(blue_mask(ko_rect), np.ones((7, 7), np.uint8))
+        ko_blue[p] = cv2.dilate(view.pen_mask(ko_rect), view.box(7))
 
     cap = cv2.VideoCapture(args.video)
     if not cap.isOpened():
@@ -146,11 +146,12 @@ def main():
 
         new = en_img[page]
         if not args.no_ink:
-            ink = blue_mask(crop) & cv2.bitwise_not(ko_blue[page])
+            ink = view.pen_mask(crop) & cv2.bitwise_not(ko_blue[page])
             ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, kernel3)
             ink = cv2.dilate(ink, kernel3)
             alpha = (cv2.GaussianBlur(ink, (3, 3), 0).astype(np.float32) / 255.0)[..., None]
             new = new * (1 - alpha) + crop.astype(np.float32) * alpha
+        if hidden is not None: new = np.where(hidden[..., None], crop, new)      # 교수 얼굴 화면은 원래 영상 그대로
         frame[y:y + h, x:x + w] = np.clip(new, 0, 255).astype(np.uint8)
         writer.write(frame)
         count += 1
@@ -166,7 +167,7 @@ def main():
     # 원본 음성을 붙이고 일반 플레이어에서 재생되는 형식으로 다시 저장
     cmd = ["ffmpeg", "-y", "-v", "error", "-i", tmp,
            "-ss", f"{first_t:.3f}", "-t", f"{count / fps:.3f}", "-i", args.video,
-           "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
+           "-map", "0:v", "-map", "1:a?", *color_args(args.video), "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "160k", args.out]
     subprocess.run(cmd, check=True)
     Path(tmp).unlink(missing_ok=True)

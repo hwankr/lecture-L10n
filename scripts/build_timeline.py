@@ -18,12 +18,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import view
 from frames import WORKERS, one_core, open_video, read_times, video_info
+from view import RECT, SMALL   # 영상 안 슬라이드 사각형, 비교할 때 줄여 쓰는 크기 (속도용)
 
-# 영상(1280x720) 안에서 슬라이드가 차지하는 사각형: x, y, 너비, 높이
-RECT = (376, 108, 893, 502)
-# 비교할 때 줄여 쓰는 크기 (속도용)
-SMALL = (446, 251)
+COVER = view.cover_mask(small=True)   # 교수 얼굴 화면 등에 가린 곳은 비교하지 않는다
 # 이 점수보다 낮거나 2등과 차이가 작으면 "검수 필요"로 표시
 MIN_SCORE = 0.60
 MIN_MARGIN = 0.15
@@ -50,12 +49,6 @@ def page_number(path):
     return int(nums[-1]) if nums else 0
 
 
-def ink_mask(bgr):
-    """파란 펜 필기 후보 (HSV 색 범위)."""
-    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    return cv2.inRange(hsv, (100, 90, 90), (130, 255, 255))
-
-
 def prep(bgr):
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
     return cv2.GaussianBlur(gray, (3, 3), 0)
@@ -78,8 +71,9 @@ def load_slides(folder):
 
 def match(frame_small, slide_grays):
     """필기 부분을 빼고 각 페이지와의 상관계수를 계산한다."""
-    mask = cv2.dilate(ink_mask(frame_small), np.ones((3, 3), np.uint8))
+    mask = cv2.dilate(view.pen_mask(frame_small), np.ones((3, 3), np.uint8))
     keep = mask == 0
+    if COVER is not None: keep &= ~COVER
     a = prep(frame_small)[keep]
     b = slide_grays[:, keep]
     a = a - a.mean()
@@ -186,8 +180,8 @@ def main():
 
     fps, length, width, height = video_info(args.video)
     print(f"영상 {width}x{height}, {fps:.2f}fps, 약 {fmt(int(length))}")
-    if (width, height) != (1280, 720):
-        print("주의: 1280x720이 아닙니다. RECT 좌표를 다시 재야 합니다.")
+    if (width, height) != view.FRAME:
+        print(f"주의: 슬라이드 자리는 {view.FRAME[0]}x{view.FRAME[1]} 화면에서 정한 것입니다. find_view.py로 다시 찾아야 합니다.")
 
     rows = []  # 1초마다: (초, 페이지, 점수, 2등과 차이, 필기량)
     crops, last_t = {}, 0.0

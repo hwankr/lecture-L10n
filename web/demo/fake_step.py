@@ -47,7 +47,13 @@ def make(rel):
     if p.suffix == ".mp4":
         shutil.copyfile(VIDEO, p)
     elif p.suffix == ".pptx":
-        shutil.copyfile(run_all.PPTX, p)
+        p.write_bytes(Path(run_all.PPTX).read_bytes() if Path(run_all.PPTX).is_file() else b"demo")   # 영상만 올린 차시에는 사본을 뜰 강의자료가 없다
+    elif rel == "view.json":
+        p.write_text(json.dumps({"frame": [1280, 720], "slide": [376, 108, 893, 502], "cover": [], "checked": False,
+                                 "pens": [{"name": "파랑", "color": [43, 92, 201]}]}, ensure_ascii=False), encoding="utf-8")
+        for name in ("frame", "check"):   # 화면에서 영역을 그려 볼 바탕
+            Path("work/view").mkdir(parents=True, exist_ok=True)
+            Path(f"work/view/{name}.jpg").write_bytes(grey_png(1280, 720))
     elif p.name in ("screen_spec.json", "align_spec.json"):
         p.write_text(json.dumps({page: [] for page in PAGES}), encoding="utf-8")
     else:
@@ -56,7 +62,7 @@ def make(rel):
 
 def main():
     name = sys.argv[1]
-    step = next(s for s in run_all.steps_for(VIDEO, False, extra=True) if s["name"] == name)
+    step = next(s for s in run_all.steps_for(VIDEO, False, extra=True, video_only=run_all.from_video(Path("."))) if s["name"] == name)
     sec = float(os.environ.get("L10N_DEMO_SEC", "2")) * (3 if name in LONG else 1)
     ticks = max(1, round(sec / 0.5))
     for i in range(ticks):
@@ -65,7 +71,7 @@ def main():
         if os.environ.get("L10N_DEMO_FAIL") == name and i >= ticks // 2:
             print(f"[가짜 단계] {name}: L10N_DEMO_FAIL이 이 단계라서 일부러 실패한다", flush=True)
             return 1
-    for rel in step["makes"]:
+    for rel in step["makes"] + [m for m in step.get("also", []) if m.endswith(".pptx")]:
         make(rel)
     return 0
 

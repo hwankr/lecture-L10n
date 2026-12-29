@@ -43,9 +43,11 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent / "screen"))
 import align_phrases   # noqa: E402  대응표
+import builds          # noqa: E402  하나씩 나타나는 슬라이드
 import ink_events      # noqa: E402  필기 추적
 import make_pairs      # noqa: E402  짝 목록 요청
 import move_ink        # noqa: E402  옮겨 그리기
+from frames import color_args   # noqa: E402
 
 RECT = ink_events.RECT
 STATUS_SEC = 5.0       # 짝 목록이 준비됐다는 표시를 화면에 남겨 두는 시간
@@ -65,9 +67,12 @@ def prepare(name, args, spec, client, prepared_en):
     if not infos:                   # 영어로 바꾼 문단이 없는 페이지: 요청할 것이 없다
         entries, problems = [], []
     elif args.pairs == "replay":    # 저장된 응답을 그때 걸린 시간과 함께 쓴다
-        saved = json.load(open(Path(args.pairs_log) / f"{name}.json", encoding="utf-8"))
+        saved = json.load(open(Path(args.pairs_log) / f"{args.partial.get(name, name)}.json", encoding="utf-8"))
         texts = saved.get("responses") or [saved["response"]]
-        entries, problems = make_pairs.check(img, infos, make_pairs.parse(texts[-1]))
+        full = args.partial.get(name, name)      # 글머리표가 덜 나타난 페이지면 다 나타난 페이지의 응답에서 이 화면에 보이는 문단만 쓴다
+        whole, _, every = align_phrases.load_page(full, args.pages, args.lines, spec) if full != name else (img, None, infos)
+        entries, problems = make_pairs.check(whole, every, make_pairs.parse(texts[-1]))
+        entries = [e for e in entries if e["lines"] in [q["lines"] for q in infos]]
         log.update(model=saved.get("model"), effort=saved.get("effort"), input_tokens=saved.get("input_tokens", 0),
                    output_tokens=saved.get("output_tokens", 0), seconds=float(saved["seconds"]), responses=texts)
     else:
@@ -129,7 +134,7 @@ def main():
                 inks[no].ready = 0.0
     if not pages:
         raise SystemExit(f"기준 화면(page_XX.png)을 찾지 못했습니다: {Path(args.pages_ko).resolve()}  (차시 폴더에서 실행했는지 확인하세요)")
-    spec = json.load(open(args.spec, encoding="utf-8")) if args.pairs != "prepared" else {}
+    spec, args.partial = builds.expand(json.load(open(args.spec, encoding="utf-8")), args.pages, args.lines) if args.pairs != "prepared" else ({}, {})
     client = make_pairs.make_client() if args.pairs == "api" else None
     pool = ThreadPoolExecutor(max_workers=4) if args.pairs != "prepared" else None
 
@@ -149,7 +154,7 @@ def main():
     tr = ink_events.Tracker(pages, fps)
     buf = deque()                                  # 아직 내보내지 않은 프레임: (시각, 프레임, 페이지 번호)
     jobs, records, plan_of, waiting = {}, {}, {}, {}   # 페이지 → 짝 준비 상태 / 획 → 기록 / 획 → 옮길 계획 / 페이지 → 대응표를 기다리는 획
-    first_t, count, pen_done = None, 0, False
+    first_t, count, known, habits = None, 0, {}, move_ink.PenHabits()
     ms_total, ms_draw, waited = [], [], 0.0        # 프레임 처리 시간(전체, 그중 그리기), 응답을 기다리느라 멈춘 시간
     wall_start = time.time()
 
@@ -162,9 +167,9 @@ def main():
         r, rec = rows[0], records[st["id"]]
         rec.update(pairs=r["pairs"], ko=r["ko"], en=r["en"], drawing=r["drawing"])
         if r["move"] and r["pairs"] and not r["drawing"]:
-            p = move_ink.plan_stroke(st, [tb["by_id"][i] for i in r["pairs"]], (h, w))
+            p = move_ink.plan_stroke(st, [tb["by_id"][i] for i in r["pairs"]], (h, w), pg.text, habits.width(st["pen"]))
             pg.live_plans.append(p); pg.live_targets[st["id"]] = r; plan_of[st["id"]] = p
-            pg.pen_w = int(np.clip(round(float(np.median([q["width"] for q in pg.live_plans]))), 2, 6))
+            pg.measure_width(pg.live_plans)
             rec["go"] = max(st["decided"], pg.ready if pg.ready != float("inf") else now)
 
     def activate(job, now):
@@ -193,15 +198,12 @@ def main():
 
     def emit(t, frame, no):
         """프레임 하나를 내보낸다. 지금까지 알게 된 것으로 영문 화면 위에 필기를 얹는다."""
-        nonlocal pen_done
         pg = inks.get(no)
         if pg is not None:
             crop = frame[y:y + h, x:x + w]
             a = pg.alpha(crop)
-            if not pen_done:                       # 펜 색을 영상에서 잰다 (선의 가운데 픽셀만)
-                core = cv2.erode(move_ink.blue_mask(crop) & cv2.bitwise_not(pg.blue), np.ones((3, 3), np.uint8)) > 0
-                if core.sum() > 150:
-                    move_ink.PEN = tuple(float(v) for v in np.median(crop[core], axis=0)); pen_done = True
+            for n, color in move_ink.pen_colors(pg, crop, known).items():   # 펜 색을 영상에서 잰다
+                known[n] = move_ink.COLORS[n] = color
             frame[y:y + h, x:x + w] = pg.compose(crop, a, t, args.delay, live=True)
             job = jobs.get(no)
             if job is not None:                    # 슬라이드 위 빈 띠에 짝 목록의 상태를 적는다
@@ -216,6 +218,8 @@ def main():
     def collect(now):
         """추적기가 이번 프레임에 알려 준 것: 대상이 정해진 획, 지워진 획."""
         for st in tr.closed:
+            if st["page"] in inks:                 # 펜의 굵기와, 글자가 필기 위로 비치는지를 획마다 배운다
+                habits.learn(st, inks[st["page"]]); move_ink.UNDER[:] = habits.under()
             records[st["id"]] = {"st": st, "go": None, "pairs": [], "ko": "", "en": "", "drawing": False}
             if st["page"] in tables: plan(st, now)
             elif st["page"] in jobs: waiting.setdefault(st["page"], []).append(st)
@@ -296,7 +300,7 @@ def main():
     rows = []
     for s in kept:
         rec = records.get(s["id"], {"go": None, "pairs": [], "ko": "", "en": "", "drawing": False})
-        target = s["kind"] in move_ink.MOVE_KINDS and not s["at_entry"]
+        target = s["kind"] in move_ink.MOVE_KINDS
         result = "" if not target else ("옮김" if rec["go"] is not None else
                                         "그림·글씨라 제자리" if rec["drawing"] else "대응표 없음" if s["page"] not in tables else "짝 없음")
         rows.append({"id": final_id[s["id"]], "page": s["page"], "start": f"{s['t0']:.2f}", "end": f"{s['t1']:.2f}", "decided": f"{s['decided']:.2f}",
@@ -351,7 +355,7 @@ def main():
     print("\n" + text)
 
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", tmp, "-ss", f"{first_t:.3f}", "-t", f"{count / fps:.3f}", "-i", args.video,
-                    "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", str(out / "out.mp4")], check=True)
+                    "-map", "0:v", "-map", "1:a?", *color_args(args.video), "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", str(out / "out.mp4")], check=True)
     Path(tmp).unlink(missing_ok=True)
     print(f"\n완료 → {out}  (out.mp4, strokes.csv, pages.csv, summary.txt)")
 

@@ -59,8 +59,8 @@ import run_all                  # noqa: E402
 import speech_text              # noqa: E402
 import transcribe               # noqa: E402
 import translate_subs as ts     # noqa: E402
-from extract_pages import blue_ratio                                # noqa: E402
-from frames import open_video, read_frames, read_times, video_info  # noqa: E402
+import view                     # noqa: E402
+from frames import color_args, open_video, read_frames, read_times, video_info  # noqa: E402
 
 WORK = Path("work/live")
 RATE = 16000              # 받아쓰기에 쓰는 소리의 표본화 주파수
@@ -123,8 +123,8 @@ def draw(inbox, outbox, video):
     x, y, w, h = ink_events.RECT
     pages, inks, tables, plan_of = [], {}, {}, {}   # 추적할 페이지 / 페이지 → 그릴 화면 / 페이지 → 대응표 / 획 → 옮길 계획
     held = deque()                          # 아직 그리지 않은 프레임: (시각, 프레임, 페이지 번호)
-    tr, first_t, count, drawn = None, None, 0, 0
-    enc, part, in_part, pen_known = None, "", 0, False
+    tr, first_t, count, drawn, tagged = None, None, 0, 0, []   # tagged: 영상으로 만들 때 줄 색 설정
+    enc, part, in_part, known, habits = None, "", 0, {}, move_ink.PenHabits()
 
     def next_job():
         """할 일을 하나 받는다. 이 프로세스를 띄운 프로그램이 꺼졌으면 여기서도 끝낸다."""
@@ -150,14 +150,16 @@ def draw(inbox, outbox, video):
     def collect():
         """대상이 정해진 획은 옮길 계획을 세우고, 지워진 획은 지워진 시각을 적는다."""
         for st in tr.closed:
+            if st["page"] in inks:          # 펜의 굵기와, 글자가 필기 위로 비치는지를 획마다 배운다
+                habits.learn(st, inks[st["page"]]); move_ink.UNDER[:] = habits.under()
             if st["page"] not in tables: continue
             paras, by_id = tables[st["page"]]
             for r in align_phrases.strokes_on_pairs([st], st["page"], paras):
                 if r["move"] and r["pairs"] and not r["drawing"]:
                     pg = inks[st["page"]]
-                    plan_of[st["id"]] = move_ink.plan_stroke(st, [by_id[i] for i in r["pairs"]], (h, w))
+                    plan_of[st["id"]] = move_ink.plan_stroke(st, [by_id[i] for i in r["pairs"]], (h, w), pg.text, habits.width(st["pen"]))
                     pg.plans.append(plan_of[st["id"]])
-                    pg.pen_w = int(np.clip(round(float(np.median([p["width"] for p in pg.plans]))), 2, 6))
+                    pg.measure_width(pg.plans)
         for st in tr.erased:
             if st["id"] in plan_of: plan_of[st["id"]]["erased"] = st["erased"]
         tr.closed.clear(); tr.erased.clear()
@@ -170,19 +172,17 @@ def draw(inbox, outbox, video):
         enc, in_part = None, 0
 
     def emit(t, frame, no):
-        nonlocal enc, part, in_part, pen_known, drawn
+        nonlocal enc, part, in_part, drawn
         pg = inks.get(no)
         if pg is not None:
             crop = frame[y:y + h, x:x + w]
-            if not pen_known:               # 펜 색을 영상에서 잰다
-                color = move_ink.pen_color(pg, crop)
-                if color is not None:
-                    move_ink.PEN, pen_known = color, True
+            for n, color in move_ink.pen_colors(pg, crop, known).items():   # 펜 색을 영상에서 잰다
+                known[n] = move_ink.COLORS[n] = color
             frame[y:y + h, x:x + w] = pg.compose(crop, pg.alpha(crop), t, DELAY)
         if enc is None:
             part = str(WORK / "ink" / f"{round(drawn / tr.fps / PART_SEC):04d}.mp4")
             enc = ffmpeg("-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{frame.shape[1]}x{frame.shape[0]}", "-r", tr.fps, "-i", "-",
-                         "-c:v", "libx264", "-preset", "veryfast", "-crf", 18, "-pix_fmt", "yuv420p", "-threads", 4, part, stdin=subprocess.PIPE)
+                         *tagged, "-c:v", "libx264", "-preset", "veryfast", "-crf", 18, "-pix_fmt", "yuv420p", "-threads", 4, part, stdin=subprocess.PIPE)
         enc.stdin.write(frame.data)
         in_part += 1; drawn += 1
         if in_part == round(PART_SEC * tr.fps):
@@ -196,7 +196,7 @@ def draw(inbox, outbox, video):
             elif what == "piece":
                 path, start = job
                 if tr is None:
-                    tr = ink_events.Tracker(pages, video_info(path)[0])
+                    tr, tagged = ink_events.Tracker(pages, video_info(path)[0]), color_args(path)
                 for rel, frame in read_frames(path):
                     t = start + rel
                     if first_t is None: first_t = t
@@ -434,8 +434,8 @@ class Lesson:
                 probe = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", path]
                 start = self.first = float(subprocess.run(probe, capture_output=True, text=True, check=True).stdout.strip(" ,\r\n"))
                 size = video_info(path)[2:]
-                if size != (1280, 720):
-                    print(f"[주의] 녹화 화면이 {size[0]}x{size[1]}입니다. 슬라이드 자리를 1280x720 기준으로 정해 두어서, 이대로는 페이지를 알아보지 못합니다.", flush=True)
+                if size != view.FRAME:
+                    print(f"[주의] 녹화 화면이 {size[0]}x{size[1]}입니다. 슬라이드 자리를 {view.FRAME[0]}x{view.FRAME[1]} 기준으로 정해 두어서, 이대로는 페이지를 알아보지 못합니다.", flush=True)
             new.append((path, float(start) - self.first))
         if new: self.tell(pieces=self.pieces + new)
 
@@ -462,7 +462,7 @@ class Lesson:
                 secs = [r[0] for r in s["rows"] if r[1] == s["idx"] and r[0] in recent]
                 best = None                                  # 넘어온 직후 1초는 빼고, 필기가 가장 적은 화면 (extract_pages.py와 같은 기준)
                 for sec in [q for q in secs if q > a] or secs:
-                    ink = blue_ratio(recent[sec])
+                    ink = float((view.pen_mask(recent[sec]) > 0).mean())
                     if best is None or ink < best[0] - 1e-4: best = (ink, sec)
                 if best is None: continue
                 cv2.imencode(".png", recent[best[1]])[1].tofile(f"pages/page_{no:02d}.png")
@@ -518,9 +518,10 @@ class Lesson:
         name, t0 = f"page_{no:02d}", time.time()
         spec, align, log = (WORK / "pages" / f"{name}{end}" for end in ("_spec.json", "_align.json", ".log"))
         try:
-            self.run_script(log, "screen/detect_lines.py", "pages", "work/lines", name)
+            try: self.insist(f"{no}페이지 글자 줄", lambda: self.run_script(log, "screen/detect_lines.py", "pages", "work/lines", name, "--ask"))
+            except RuntimeError: self.run_script(log, "screen/detect_lines.py", "pages", "work/lines", name)      # 끝내 물어보지 못하면 글자 인식만으로 찾는다
             self.insist(f"{no}페이지 화면 번역", lambda: self.run_script(log, "screen/make_spec.py", name, "--spec", spec))
-            if spec.exists():        # 영어로 바꿀 문단이 없는 페이지면 파일이 생기지 않는다
+            if spec.exists() and name in json.loads(spec.read_text(encoding="utf-8")):   # 영어로 바꿀 문단이 없는 페이지면 비어 있다
                 self.add_to("screen_spec.json", spec, lambda d: json.dumps(d, ensure_ascii=False, indent=1) + "\n")
                 self.worded.add(no); self.tell()
                 self.run_script(log, "screen/render_en.py", "pages", "work/lines", spec, "prepared_en", name)
@@ -644,7 +645,7 @@ class Lesson:
             self.wait(lambda: self.units[n]["id"] in self.spoken if n < len(self.units) else self.all_units)
             while n < len(self.units) and self.units[n]["id"] in self.spoken:
                 u, n = self.units[n], n + 1
-                if u.get("en"): said.append(dict(u, text=self.say.get(str(u["id"]), {}).get("say") or u["en"]))
+                if u.get("en"): said.append(dict(u, text=dub.aloud(self.say.get(str(u["id"]), {}).get("say") or u["en"])))
             last = self.all_units and n == len(self.units)
             if last: said.append({"id": None, "start": self.length, "text": ""})      # 마지막 문장은 강의가 끝나기 전까지 읽는다
             if len(said) < 2: continue

@@ -30,9 +30,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 import align_phrases as ap_   # noqa: E402
+import view                   # noqa: E402  (align_phrases가 scripts 폴더를 sys.path에 더해 둔다)
+from view import px           # noqa: E402
 
 AT_ONCE = 8            # 동시에 요청하는 페이지 수
-BLUE_PAGE_MAX = 0.05   # 표지처럼 파란 배경인 페이지는 필기를 가려내지 않으므로 짝도 만들지 않는다
 
 PROMPT = """These images show one slide of a Korean university lecture.
 Image 1: the whole slide, enlarged {scale}x.
@@ -77,13 +78,13 @@ def b64(img):
     return base64.standard_b64encode(cv2.imencode(".png", img)[1].tobytes()).decode()
 
 
-def lines_image(img, infos, zoom=3):
+def lines_image(img, infos, zoom=max(1, round(3 / view.K))):
     """문단의 한국어 줄을 한 줄씩 잘라 확대하고, 왼쪽에 "P3 L1" 이름표를 붙인 그림. 수식 조각은 회색 상자로 덮고 F1, F2로 표시한다."""
     font, rows = cv2.FONT_HERSHEY_SIMPLEX, []
     for info in infos:
         for li, l in enumerate(info["ko_lines"]):
-            x0, x1 = max(0, l["x0"] - 6), min(img.shape[1], l["x1"] + 6)
-            y0, y1 = max(0, l["y0"] - 2), min(img.shape[0], l["y1"] + 2)
+            x0, x1 = max(0, l["x0"] - px(6)), min(img.shape[1], l["x1"] + px(6))
+            y0, y1 = max(0, l["y0"] - px(2)), min(img.shape[0], l["y1"] + px(2))
             crop = cv2.resize(img[y0:y1, x0:x1], None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
             for n, k, a, b in info["patches"]:
                 if k != li: continue
@@ -127,17 +128,18 @@ def check(img, infos, answer):
     return entries, problems
 
 
-def is_blue_page(img):
-    """표지처럼 파란 배경인 페이지인지."""
-    return (cv2.inRange(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), (100, 90, 90), (130, 255, 255)) > 0).mean() > BLUE_PAGE_MAX
+def no_ink_page(img, pens=None):
+    """필기를 가려내지 않는 페이지인지: 바탕이 펜과 같은 색이거나 (표지 등), 필기가 없는 영상이다. 짝도 만들 필요가 없다."""
+    return not view.usable_pens(img, pens)
 
 
 def prompt_parts(img, infos, image_scale=2):
     """한 페이지에 대해 모델에 보낼 것: 확대한 화면, 줄별 그림, 요청문."""
+    image_scale = round(image_scale / view.K, 2)
     page_img = cv2.resize(img, None, fx=image_scale, fy=image_scale, interpolation=cv2.INTER_CUBIC)
     rows_img = lines_image(img, infos)
     paras = "\n".join(f"P{q['para']} ({len(q['ko_lines'])} line{'s' if len(q['ko_lines']) > 1 else ''}): {q['en']}" for q in infos)
-    return page_img, rows_img, PROMPT.format(scale=image_scale, paras=paras)
+    return page_img, rows_img, PROMPT.format(scale=f"{image_scale:g}", paras=paras)
 
 
 def ask(client, model, extra, img, infos, page_img, rows_img, prompt, log):
@@ -208,6 +210,11 @@ def main():
     spec = json.load(open(args.spec, encoding="utf-8"))
     align = json.load(open(args.align, encoding="utf-8")) if Path(args.align).exists() else {}
     work = Path(args.work); work.mkdir(parents=True, exist_ok=True)
+    if not Path(args.align).exists() and not args.show_prompt:   # 받을 페이지가 하나도 없는 차시에도 빈 목록은 남긴다 (뒤 단계가 끝난 줄 안다)
+        Path(args.align).write_text(dump_spec(align), encoding="utf-8")
+    if not args.show_prompt and any(n not in spec for n in align):      # 페이지가 다르게 나뉘어 없어진 페이지
+        align = {n: v for n, v in align.items() if n in spec}
+        Path(args.align).write_text(dump_spec(align), encoding="utf-8")
     names = [n for n in spec if (n in args.only if args.only else (args.redo or n not in align))]
     if not names:
         print("만들 페이지가 없습니다. 이미 있는 페이지를 다시 만들려면 --redo 또는 페이지 이름을 주세요."); return
@@ -218,8 +225,8 @@ def main():
     def make(name):
         """한 페이지의 짝 목록. 돌려주는 값: (화면에 적을 말, 기록, 문단별 결과). 건너뛰는 페이지면 기록이 None."""
         img, _, infos = ap_.load_page(name, args.pages, args.lines, spec)
-        if is_blue_page(img):
-            return [f"{name}: 파란 배경인 페이지라 건너뜀 (필기를 가려내지 않는 페이지)"], None, None
+        if no_ink_page(img):
+            return [f"{name}: " + ("바탕이 펜과 같은 색인 페이지라" if view.PENS else "필기가 없는 영상이라") + " 건너뜀 (필기를 가려내지 않는 페이지)"], None, None
         if not infos:
             return [f"{name}: 영어로 바꾼 문단이 없어 건너뜀"], None, None
         page_img, rows_img, prompt = prompt_parts(img, infos, args.image_scale)

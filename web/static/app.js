@@ -212,7 +212,7 @@ function drawList(data) {
   setHTML($("#demo"), data.demo ? `<div class="notice info">시험 모드입니다. 실제 단계 대신 몇 초짜리 가짜 단계가 돌고, 결과 파일은 올린 파일의 사본입니다.</div>` : "");
   foot.textContent = data.folder ? `차시 폴더: ${data.folder}` : "";
   if (!data.lessons.length) {
-    setHTML($("#list"), `<p class="muted pad">${admin ? "아직 차시가 없습니다. 강의 영상과 한국어 강의자료를 올려 새 차시를 만듭니다." : "아직 볼 수 있는 차시가 없습니다."}</p>`);
+    setHTML($("#list"), `<p class="muted pad">${admin ? "아직 차시가 없습니다. 강의 영상을 올려 새 차시를 만듭니다." : "아직 볼 수 있는 차시가 없습니다."}</p>`);
     return;
   }
   setHTML($("#list"), data.lessons.map((l) => {
@@ -243,9 +243,9 @@ function showNew() {
         <input type="file" name="video" accept=".mp4,video/mp4" required>
         <small>한국어 강의를 녹화한 영상입니다.</small>
       </label>
-      <label>한국어 강의자료 (PPTX)
-        <input type="file" name="slides" accept=".pptx" required>
-        <small>영상에 나오는 슬라이드의 원본입니다. 슬라이드 순서가 영상의 페이지 순서와 같아야 합니다.</small>
+      <label>한국어 강의자료 (PPTX, 없어도 됩니다)
+        <input type="file" name="slides" accept=".pptx">
+        <small>영상에 나오는 슬라이드의 원본입니다. 슬라이드 순서가 영상의 페이지 순서와 같아야 합니다. 없으면 영상 화면을 읽어 강의자료까지 만듭니다.</small>
       </label>
       <label>용어 힌트 (없어도 됩니다)
         <textarea name="terms" rows="4" placeholder="한 줄에 용어 하나&#10;교수 이름, 과목 용어, 표기법"></textarea>
@@ -265,7 +265,8 @@ async function submitNew(ev) {
   const form = ev.target;
   const name = form.elements.name.value.trim();
   const terms = form.elements.terms.value.trim();
-  const jobs = [["video", "강의 영상", form.elements.video.files[0]], ["slides", "한국어 강의자료", form.elements.slides.files[0]]];
+  const jobs = [["video", "강의 영상", form.elements.video.files[0]]];
+  if (form.elements.slides.files[0]) jobs.push(["slides", "한국어 강의자료", form.elements.slides.files[0]]);
   if (terms) jobs.push(["terms", "용어 힌트", terms + "\n"]);
   const autorun = form.elements.run.checked;
   const prog = jobs.map(() => 0);
@@ -295,11 +296,107 @@ async function submitNew(ev) {
   }
 }
 
+// ---------- 화면 영역과 펜 색 ----------
+
+// 영상에서 찾은 슬라이드 영역(초록), 교수 화면 등에 가린 곳(주황), 펜 색을 그림 위에 보여 주고 고친다.
+// 고치는 동안에는 local.screen에 고치던 값이 있고, 그동안은 서버에서 새로 읽은 것으로 덮지 않는다
+const copyScreen = (s) => ({ slide: [...s.slide], cover: s.cover.map((r) => [...r]), pens: s.pens.map((p) => ({ name: p.name, color: [...p.color] })), picking: false, t: null });
+const rgb = (c) => `rgb(${c.map(Number).join(",")})`;
+const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+
+function rectsSVG(s, frame, editing) {
+  const [W, H] = frame, grip = Math.round(W / 90);
+  const one = (r, cls, id) => {
+    const [x, y, w, h] = r;
+    const corners = editing ? [[x, y, "nw"], [x + w, y, "ne"], [x, y + h, "sw"], [x + w, y + h, "se"]]
+      .map(([a, b, at]) => `<circle class="grip ${cls}" data-rect="${id}" data-at="${at}" cx="${a}" cy="${b}" r="${grip}"/>`).join("") : "";
+    return `<rect class="${cls}" data-rect="${id}" data-at="move" x="${x}" y="${y}" width="${w}" height="${h}"/>${corners}`;
+  };
+  return `<svg viewBox="0 0 ${W} ${H}" class="${editing ? "editing" : ""} ${s.picking ? "picking" : ""}">${one(s.slide, "slide", "slide")}${s.cover.map((r, i) => one(r, "cover", i)).join("")}</svg>`;
+}
+
+function drawScreen(name, d, local) {
+  const box = $("#screen"), on = admin && !!d.screen;
+  box.hidden = !on;
+  if (!on) return;
+  if (local.screen && !d.editable) local.screen = null;       // 고치는 사이에 실행이 시작됐다
+  const e = local.screen, s = e || d.screen, base = `/api/lessons/${name}`;
+  const src = e && e.t != null ? `${base}/frame?t=${e.t}` : `${base}/files/work/view/frame.jpg?v=${d.screen.mark}`;
+  setHTML($("#screenhead"), `<h2>화면 영역과 펜 색 ${d.screen.checked ? "" : `<span class="badge blocked">확인 전</span>`}</h2>
+    <p class="muted">${e ? "네모를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다." : (d.screen.checked ? "확인한 값입니다." : "영상에서 자동으로 찾은 값입니다. 맞는지 확인해 주세요.")}
+    초록은 슬라이드, 주황은 교수 화면처럼 슬라이드를 가린 곳입니다.${d.editable ? "" : " 실행 중에는 고칠 수 없습니다. 틀렸으면 멈춘 뒤에 고칩니다."}</p>`);
+  const img = $("#shot img");
+  if (img.getAttribute("src") !== src) img.src = src;
+  setHTML($("#marks"), rectsSVG(s, d.screen.frame, !!e));
+  setHTML($("#pens"), `<span class="lead">펜 색</span>${s.pens.map((p, i) => `<span class="pen"><i style="background:${rgb(p.color)}"></i>${esc(p.name || "새 펜")}${
+    e ? `<button type="button" data-act="pen-del" data-i="${i}" aria-label="${esc(p.name || "새 펜")} 빼기">×</button>` : ""}</span>`).join("") || `<span class="muted">필기 없음</span>`}
+    ${e ? `<button type="button" class="btn small" data-act="pen-add" aria-pressed="${e.picking}">${e.picking ? "그림에서 필기를 누르세요" : "펜 색 추가"}</button>` : ""}`);
+  setHTML($("#covers"), e ? `<span class="lead">가린 곳</span>${s.cover.map((_, i) => `<span class="pen">${i + 1}번<button type="button" data-act="cover-del" data-i="${i}" aria-label="가린 곳 ${i + 1}번 빼기">×</button></span>`).join("") || `<span class="muted">없음</span>`}
+    <button type="button" class="btn small" data-act="cover-add">가린 곳 추가</button>` : "");
+  const seek = $("#seek");
+  seek.hidden = !(e && d.screen.length);
+  if (!seek.hidden) {
+    $("input", seek).max = Math.floor(d.screen.length);
+    setHTML($("output", seek), e.t == null ? "" : mmss(e.t));
+  }
+  setHTML($("#screenbtns"), !d.editable ? "" : e
+    ? `<button class="btn primary" data-act="screen-save">저장</button><button class="btn" data-act="screen-cancel">취소</button>`
+    : `${d.screen.checked ? "" : `<button class="btn primary" data-act="screen-ok">맞습니다</button>`}<button class="btn" data-act="screen-edit">고치기</button>`);
+}
+
+// 그림을 누르거나 끈 자리를 영상의 픽셀로 바꾼다
+function framePoint(ev, frame) {
+  const r = $("#shot").getBoundingClientRect();
+  return [((ev.clientX - r.left) / r.width) * frame[0], ((ev.clientY - r.top) / r.height) * frame[1]];
+}
+
+function dragRect(ev, local, frame, redraw) {
+  const e = local.screen, id = ev.target.dataset.rect, at = ev.target.dataset.at;
+  const target = id === "slide" ? e.slide : e.cover[Number(id)];
+  if (!target) return;
+  ev.preventDefault();
+  const [x0, y0, w0, h0] = target, from = framePoint(ev, frame), least = id === "slide" ? 100 : 16;
+  const lim = (v, a, b) => Math.min(Math.max(v, a), b);
+  const move = (m) => {
+    const [mx, my] = framePoint(m, frame), dx = mx - from[0], dy = my - from[1];
+    let a = x0, b = y0, c = x0 + w0, d = y0 + h0;
+    if (at === "move") { a = lim(x0 + dx, 0, frame[0] - w0); b = lim(y0 + dy, 0, frame[1] - h0); c = a + w0; d = b + h0; }
+    if (at.includes("w")) a = lim(x0 + dx, 0, c - least);
+    if (at.includes("e") && at !== "move") c = lim(c + dx, a + least, frame[0]);
+    if (at.startsWith("n")) b = lim(y0 + dy, 0, d - least);
+    if (at.startsWith("s")) d = lim(d + dy, b + least, frame[1]);
+    target.splice(0, 4, ...[a, b, c - a, d - b].map(Math.round));
+    redraw();
+  };
+  const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+}
+
+// 누른 자리 둘레에서 펜 색을 고른다. 가는 선은 가장자리가 옅으므로, 바탕(둘레의 가운데값)과 많이 다르고
+// 색이 진한 픽셀들의 가운데값을 쓴다. 색을 함께 보는 것은 바로 옆의 검은 글자나 표의 선을 고르지 않기 위해서다
+function pickColor(ev, frame) {
+  const img = $("#shot img"), [x, y] = framePoint(ev, frame), R = Math.max(3, Math.round(frame[0] / 300));
+  const c = document.createElement("canvas"), n = 2 * R + 1;
+  c.width = c.height = n;
+  const g = c.getContext("2d", { willReadFrequently: true }), k = img.naturalWidth / frame[0];
+  g.drawImage(img, (x - R) * k, (y - R) * k, n * k, n * k, 0, 0, n, n);
+  const data = g.getImageData(0, 0, n, n).data, px = [];
+  for (let i = 0; i < data.length; i += 4) if (data[i + 3]) px.push([data[i], data[i + 1], data[i + 2]]);
+  if (!px.length) return null;
+  const mid = (list, ch) => list.map((p) => p[ch]).sort((a, b) => a - b)[list.length >> 1];
+  const back = [0, 1, 2].map((ch) => mid(px, ch)), far = (p) => Math.hypot(p[0] - back[0], p[1] - back[1], p[2] - back[2]) + 1.5 * (Math.max(...p) - Math.min(...p));
+  px.sort((a, b) => far(b) - far(a));
+  const top = px.slice(0, Math.max(3, px.length >> 4));
+  return [0, 1, 2].map((ch) => mid(top, ch));
+}
+
 // ---------- 차시 하나 ----------
 
 function showLesson(name) {
   const my = token;
-  const local = { version: null, confirmStop: false, busy: false, ups: {}, error: "", stick: true, data: null };
+  const local = { version: null, confirmStop: false, busy: false, ups: {}, error: "", stick: true, data: null, screen: null };
   foot.textContent = "";
   view.innerHTML = `
     <p class="crumb"><a href="#/">차시 목록</a> / ${esc(name)}</p>
@@ -315,6 +412,14 @@ function showLesson(name) {
       <div id="meter" class="meter" role="progressbar" aria-label="진행" aria-valuemin="0"><i></i></div>
       <p id="meta" class="meta"></p>
     </div>
+    <section id="screen" class="card" hidden>
+      <div id="screenhead"></div>
+      <div id="shot"><img alt="강의 영상의 한 장면" draggable="false"><div id="marks"></div></div>
+      <label id="seek" hidden>다른 장면 <input type="range" min="0" step="1" value="0"><output></output></label>
+      <div id="pens" class="chips"></div>
+      <div id="covers" class="chips"></div>
+      <div id="screenbtns" class="actions"></div>
+    </section>
     <div class="cols">
       <section id="inputs" class="card" data-admin></section>
       <section id="outputs" class="card"></section>
@@ -340,16 +445,19 @@ function showLesson(name) {
     let error = null;
     try { local.data = await api("GET", `/lessons/${name}`); } catch (e) { error = e; }
     if (my !== token) return;
+    if (local.screen && (!local.data || !local.data.screen)) local.screen = null;
     if (error && !local.data) setHTML($("#error"), `<div class="notice bad">${esc(error.message)}</div>`);
     draw();
     const busy = local.data && ["running", "queued"].includes(local.data.state);
     timer = setTimeout(tick, busy ? 2000 : 5000);
   };
-  const act = async (path) => {
+  const act = async (path, body) => {
     local.busy = true; local.error = ""; draw();
-    try { local.data = await api("POST", `/lessons/${name}/${path}`); }
-    catch (e) { local.error = e.message; }
+    let ok = true;
+    try { local.data = await api("POST", `/lessons/${name}/${path}`, body); }
+    catch (e) { local.error = e.message; ok = false; }
     if (my !== token) return;
+    if (ok && path === "screen") local.screen = null;
     local.busy = false; local.confirmStop = false;
     tick();
   };
@@ -364,7 +472,31 @@ function showLesson(name) {
     else if (what === "stop-no") { local.confirmStop = false; draw(); }
     else if (what === "results") toggleResults(name, el.dataset.step);
     else if (what === "version") { local.version = el.dataset.file; draw(); }
+    else if (what === "screen-ok") act("screen", copyScreen(local.data.screen));
+    else if (what === "screen-edit") { local.screen = copyScreen(local.data.screen); $("#seek input").value = 0; draw(); }
+    else if (what === "screen-cancel") { local.screen = null; draw(); }
+    else if (what === "screen-save") act("screen", local.screen);
+    else if (what === "pen-add") { local.screen.picking = !local.screen.picking; draw(); }
+    else if (what === "pen-del") { local.screen.pens.splice(Number(el.dataset.i), 1); draw(); }
+    else if (what === "cover-del") { local.screen.cover.splice(Number(el.dataset.i), 1); draw(); }
+    else if (what === "cover-add") {     // 교수 화면이 흔히 있는 오른쪽 아래에 놓고 끌어서 맞추게 한다
+      const [x, y, w, h] = local.screen.slide;
+      local.screen.cover.push([x + w * 0.75, y + h * 0.75, w * 0.25, h * 0.25].map(Math.round));
+      draw();
+    }
   };
+  $("#shot").addEventListener("pointerdown", (ev) => {
+    if (!local.screen || !local.data) return;
+    const { frame } = local.data.screen;
+    if (local.screen.picking) {
+      const color = pickColor(ev, frame);
+      if (color) local.screen.pens.push({ name: "", color });
+      local.screen.picking = false;
+      draw();
+    } else if (ev.target.dataset.rect) dragRect(ev, local, frame, draw);
+  });
+  $("#seek input").addEventListener("input", (ev) => setHTML($("#seek output"), mmss(ev.target.value)));
+  $("#seek input").addEventListener("change", (ev) => { if (local.screen) { local.screen.t = Number(ev.target.value); draw(); } });
   view.onchange = async (ev) => {
     const kind = ev.target.dataset && ev.target.dataset.kind;
     const file = ev.target.files && ev.target.files[0];
@@ -423,6 +555,8 @@ function drawLesson(name, d, local) {
     <ul>${d.problems.slice(0, 2).map(li).join("")}</ul>
     ${more.length ? `<details><summary>${more.length}개 더 보기</summary><ul>${more.map(li).join("")}</ul></details>` : ""}</div>` : "");
 
+  drawScreen(name, d, local);
+
   // 입력
   setHTML($("#inputs"), `<h2>입력</h2><ul class="files">${d.inputs.map((f) => {
     let side;
@@ -430,7 +564,7 @@ function drawLesson(name, d, local) {
     else if (f.kind in local.ups) side = `올리는 중 ${Math.round(local.ups[f.kind] * 100)}%`;
     else if (d.editable && (f.required || !d.done)) side = `<input type="file" data-kind="${esc(f.kind)}" accept="${esc(f.accept)}" aria-label="${esc(f.label)} 올리기">`;
     else side = "없음";
-    const hint = f.present ? f.file : (f.required ? "아직 없습니다" : "없어도 됩니다");
+    const hint = f.present ? f.file : f.required ? "아직 없습니다" : f.kind === "slides" ? "없으면 영상 화면에서 만듭니다" : "없어도 됩니다";
     return `<li><div class="what">${esc(f.label)}<small>${esc(hint)}</small></div><div class="side">${side}</div></li>`;
   }).join("")}</ul>`);
 

@@ -49,10 +49,11 @@ The transcript comes from automatic speech recognition, so it contains misrecogn
 - Spoken math written out letter by letter (e.g. "A, X, 플러스, B, Y" = aX + bY).
 
 Rules:
-- Each numbered line is one subtitle unit with its own timing. Return exactly one translation per line. Do not merge lines, split lines, or move content from one line to another. A sentence may run across several lines; translate each line as the matching part of that sentence.
+- Each numbered line is one subtitle unit with its own timing. Return exactly one translation per line. Do not merge lines, split lines, or move content from one line to another. A sentence may run across several lines; translate each line as the matching part of that sentence. Read in order, those lines must still form one correct English sentence: keep who does what and how the parts relate ("using that, the transport layer / is defined", not "defines transport"), and do not repeat a "but" or "so" at the end of one line and the start of the next.
 - First work out what the lecturer actually said, using the context and the slides, then translate that. Do not translate a garbled word literally.
 - Write natural, concise English. Drop fillers and false starts. The duration of each line is given in seconds: a viewer has to read the subtitle in that time, so aim for at most about 15 characters per second and condense the wording when needed. Never drop a technical statement.
-- Use the terminology and notation of the slides. Write math as notation, not words: aX + b, f_X(x), E(X), m_X, 1/6.
+- Use the terminology and notation of the slides. Write math as notation, not words: aX + b, f_X(x), E(X), m_X, 1/6. Do not shorten ordinary words: "for example", not "e.g."; "communication", not "comm.".
+- Use no Korean letters: the viewers cannot read them and the line is also read aloud. When the lecturer talks about a Korean word itself, romanize it and make its meaning clear (짝수 -> jjaksu, "even"). When the lecturer describes a drawn shape by a Korean letter, keep that meaning and name the shape instead ("ㄱ자 쓰면" -> "draw an upside-down L"); the speech recognizer may write such a letter as another short word ("그 쓰면", "글자 쓰면").
 - Lines marked as context are there to help you; do not translate them.
 - If a line is too garbled to be sure what was said, still give your best translation and add a short "note" saying what is uncertain.
 
@@ -108,6 +109,9 @@ def load_slides(spec_file):
         return {}
     spec = json.load(open(spec_file, encoding="utf-8"))
     slides = {}
+    import builds
+    for name, full in builds.load(Path(spec_file).parent / "pages").items():   # 글머리표가 덜 나타난 페이지에는 다 나타난 페이지의 문장을 쓴다
+        if full in spec: spec.setdefault(name, spec[full])
     for name, page in spec.items():
         lines = []
         for para in page.get("paras", []):

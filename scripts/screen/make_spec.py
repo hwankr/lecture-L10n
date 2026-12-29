@@ -7,11 +7,12 @@
     python ..\\..\\scripts\\screen\\make_spec.py                    screen_spec.json에 아직 없는 페이지 전부
     python ..\\..\\scripts\\screen\\make_spec.py page_07 page_08    특정 페이지만 다시 (다른 페이지는 그대로 둔다)
     python ..\\..\\scripts\\screen\\make_spec.py --redo             모든 페이지를 다시 (영문 강의자료를 고친 뒤)
+    python ..\\..\\scripts\\screen\\make_spec.py --screen-only      강의자료 없이, 화면에 보이는 글만 읽어 번역한다 (영상만 있을 때)
     python ..\\..\\scripts\\screen\\make_spec.py --show-prompt      API를 부르지 않고, 보낼 그림과 요청문만 work\\spec에 저장
     python ..\\..\\scripts\\screen\\make_spec.py --from-response work\\spec    저장된 응답으로 다시 만든다 (API 호출 없음)
 
 필요한 것: pages\\, work\\lines\\ (extract_pages.py, detect_lines.py 결과)
-           slides_ko.pptx, slides_en.pptx (translate_slides.py의 입력과 결과). 페이지 번호 = 슬라이드 번호로 본다
+           slides_ko.pptx, slides_en.pptx (translate_slides.py의 입력과 결과). 페이지 번호 = 슬라이드 번호로 본다. --screen-only면 필요 없다
            pip install anthropic, API 키는 프로젝트 폴더의 .env 파일에 적는다 (LECTURE_L10N_API_KEY=키)
 결과: screen_spec.json   render_en.py가 읽는 번역 사양. 이미 있던 파일은 work\\spec\\screen_spec_before_날짜.json으로 남겨 둔다
       work\\spec\\        페이지별 응답과 기록(page_XX.json), 써넣어 본 화면(page_XX_en.png), 확인할 것 목록(report.txt)
@@ -24,6 +25,8 @@
     [빠짐]   응답이 화면과 맞지 않아 넣지 못한 문단 (그 줄은 한국어로 남는다)
 
 페이지끼리는 서로 상관이 없으므로 여러 페이지를 동시에 요청한다.
+--screen-only에서는 문단마다 화면의 한국어도 함께 받아 적는다 ("ko". 영상만으로 강의자료를 만들 때 쓴다: build_deck.py).
+글머리표가 하나씩 나타나는 슬라이드는 다 나타난 페이지만 번역한다 (덜 나타난 페이지에 옮겨 쓰는 것은 render_en.py가 한다: builds.py).
 """
 import argparse
 import base64
@@ -31,6 +34,7 @@ import json
 import re
 import sys
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -42,8 +46,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 
+import builds           # noqa: E402
 import render_en        # noqa: E402
 import realtime_sim as rs   # noqa: E402  요청문, 조각 그림, 응답 해석을 그대로 쓴다
+import run_all          # noqa: E402
+import view             # noqa: E402
+from view import px     # noqa: E402
 
 AT_ONCE = 8   # 동시에 요청하는 페이지 수
 
@@ -63,6 +71,23 @@ Additional rules (they take priority over rule 3 where they conflict):
    where it still applies, and add "diff": "<what differs, in a few words>" together with "src".
 9. If no S entry matches a paragraph, translate it yourself and set "src": null.
 The form becomes: {{"paras": [{{"lines": [3, 4], "en": "English text", "bold": false, "align": "left", "src": 5}}]}}
+"""
+
+EXTRA_SCREEN = """
+There is no slide file for this lecture. The slide was captured from the lecture video, so it may be slightly blurred.
+
+Additional rules:
+7. Add "ko" to each entry: the Korean paragraph exactly as it is written on the slide, as one string. Read it from the
+   image and correct the OCR errors. Use the same markup as in "en" (rule 4) for formulas, symbols and red text. It is used
+   to rebuild the original slide as an editable file, so do not summarize it, and do not correct what the slide says.
+8. The slides of this lecture start with these lines (OCR, may contain errors). They show the topic; use the standard
+   English term of the field, the same one for the same concept on every slide:
+{titles}
+9. The OCR misreads some Korean lines as Latin letters and does not mark them "ko". The marks are only a hint: check every
+   listed line against the first image, and include each line that shows Korean there, marked or not.
+10. "bold" (this replaces rule 5 for it): true only if the original text is visibly heavier than the body text of this
+   slide. A heading in the same weight as the body is not bold.
+The form becomes: {{"paras": [{{"lines": [3, 4], "ko": "한국어 원문", "en": "English text", "bold": false, "align": "left"}}]}}
 """
 
 
@@ -96,15 +121,30 @@ def page_number(name):
     return int(re.findall(r"\d+", name)[-1])
 
 
-def prompt_parts(img, lines, pairs, scale):
-    """한 페이지에 대해 모델에 보낼 것: 확대한 화면, 줄별 조각 그림, 요청문, 조각 위치."""
+def first_lines(folder, names):
+    """페이지마다 맨 위 줄 (제목). 강의자료가 없을 때 무엇에 대한 강의인지 알려 주는 데 쓴다."""
+    out = []
+    for name in names:
+        try: lines = json.load(open(Path(folder) / f"{name}.json", encoding="utf-8"))
+        except (OSError, ValueError): continue
+        text = next((l["text"] for l in lines if len(l["text"]) > 3), "")
+        if text and text not in out: out.append(text)
+    return "\n".join("   - " + t[:80] for t in out[:80]) or "   (none)"
+
+
+def prompt_parts(img, lines, pairs, scale, titles=None):
+    """한 페이지에 대해 모델에 보낼 것: 확대한 화면, 줄별 조각 그림, 요청문, 조각 위치. titles를 주면 강의자료 없이 화면만 보고 번역하는 요청문이다."""
+    scale = round(scale / view.K, 2)   # 슬라이드가 크게 나오는 영상은 그만큼 덜 키운다
     up = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     pieces = rs.line_pieces(img, lines)
     marks = rs.pieces_image(img, pieces)
     listing = "\n".join(f'S{k}: {json.dumps(r["ko"], ensure_ascii=False)} => {json.dumps(r["en"], ensure_ascii=False)}'
                         for k, r in enumerate(pairs, 1)) or "(this slide has no translated paragraphs in the file)"
-    prompt = rs.PROMPT.format(scale=scale, lines=rs.lines_for_prompt(lines)) + EXTRA.format(pairs=listing)
+    prompt = rs.PROMPT.format(scale=f"{scale:g}", lines=rs.lines_for_prompt(lines)) + (EXTRA.format(pairs=listing) if titles is None else EXTRA_SCREEN.format(titles=titles))
     return up, marks, prompt, pieces
+
+
+BULLET = re.compile(r"\s*[-–—•·▪■□○●▶➢✓✔❖]\s+")
 
 
 def read_response(text, lines, pieces, right):
@@ -119,17 +159,25 @@ def read_response(text, lines, pieces, right):
         if not got:
             dropped.append(p)
             continue
+        first = lines[p["lines"][0]]["text"]
+        if BULLET.match(got[0]["en"]) and not BULLET.match(first):      # 글머리 기호가 줄 상자 밖에 그대로 남아 있으면 한 번 더 쓰지 않는다
+            got[0]["en"] = BULLET.sub("", got[0]["en"], count=1)
+            if p.get("ko"): p = dict(p, ko=BULLET.sub("", p["ko"], count=1))
+        if p.get("ko"):   # 화면의 한국어도 영어와 같은 표시(수식 조각, 빨간 글자)를 쓰므로 같은 방법으로 확인한다. 맞지 않으면 한국어만 뺀다
+            try: ko, _ = rs.parse_spec(json.dumps({"paras": [dict(p, en=p["ko"])]}, ensure_ascii=False), lines, right, pieces)
+            except Exception: ko = []   # noqa: BLE001
+            if ko: got[0]["ko"] = ko[0]["en"]
         paras.append(got[0])
         src = p.get("src")
         notes.append({"src": src if isinstance(src, int) else None, "diff": (p.get("diff") or "").strip(), "lines": p.get("lines")})
     return paras, notes, dropped
 
 
-def group_sizes(paras, tol=6):
+def group_sizes(paras, tol=px(6)):
     """들여쓰기가 같은 문단끼리 묶는다 (render_en의 g). 묶인 문단은 영어를 같은 크기로 쓴다.
     문단마다 따로 줄이면 같은 수준의 글머리표인데도 글자 크기가 제각각이 되기 때문이다.
     왼쪽 끝(x0)이 tol픽셀 안에 있는 문단을 같은 수준으로 본다. 제목(굵게)과 가운데 정렬 문단은 묶지 않는다."""
-    body = sorted((p for p in paras if not p.get("b") and p.get("align") != "center"), key=lambda p: p["lines"][0][0])
+    body = sorted((p for p in paras if not p.get("b") and p.get("align", "left") == "left"), key=lambda p: p["lines"][0][0])
     level, last = 0, None
     for p in body:
         x0 = p["lines"][0][0]
@@ -137,6 +185,37 @@ def group_sizes(paras, tol=6):
             level += 1
         p["g"] = "abcdefghijklmnopqrstuvwxyz"[min(level, 25)]
         last = x0
+    return paras
+
+
+def ask_dropped(send, text, lines, pieces, right):
+    """줄이나 조각 번호를 잘못 적어 버려지는 문단이 있으면, 쓸 수 있는 번호를 알려 주고 그 문단만 다시 받아 합친 응답을 돌려준다. 다시 받을 것이 없거나 또 틀리면 처음 응답 그대로."""
+    try: dropped = [p for p in read_response(text, lines, pieces, right)[2] if p.get("lines") and p.get("en")]
+    except Exception: return text   # noqa: BLE001
+    if not dropped: return text
+    ids = sorted({i for p in dropped for i in p["lines"] if isinstance(i, int)})
+    have = "; ".join(f"L{i} has pieces 0-{len(pieces[i]['runs']) - 1}" if i in pieces else f"L{i} " + ("has no numbered pieces" if 0 <= i < len(lines) else "does not exist") for i in ids)
+    try:
+        again = send(text, "These paragraphs could not be used because a line number or a {@...} piece number in them does not exist (" + have
+                     + "). Send only these paragraphs again with the numbers corrected, in the same JSON form:\n" + json.dumps({"paras": dropped}, ensure_ascii=False))
+        fixed, data = (json.JSONDecoder().raw_decode(t[t.index("{"):])[0] for t in (again, text))
+        if read_response(again, lines, pieces, right)[2]: return text
+    except Exception: return text   # noqa: BLE001  다시 받지 못해도 나머지 문단은 쓴다
+    data["paras"] = [p for p in data["paras"] if p not in dropped] + fixed["paras"]
+    return json.dumps(data, ensure_ascii=False)
+
+
+def right_edges(img, paras, tol=px(4)):
+    """왼쪽 끝은 서로 다른데 오른쪽 끝이 맞고, 바로 오른쪽에 무엇인가가 붙어 있는 한 줄짜리 문단들은 오른쪽 정렬이다 (그림이나 숫자 왼쪽에 붙인 이름 등)."""
+    def named(line):
+        t = render_en.tighten(img, dict(zip(("x0", "y0", "x1", "y1"), line))); bg = render_en.bg_color(img, t["x0"], t["y0"], t["x1"], t["y1"])[0]
+        lo, hi = render_en.room(img, t, bg); high = t["y1"] - t["y0"]
+        return hi - t["x1"] < 1.5 * high < t["x0"] - lo
+    one = [p for p in paras if len(p["lines"]) == 1 and p.get("align", "left") == "left" and not p.get("b") and named(p["lines"][0])]
+    for p in one:
+        x0, _, x1, _ = p["lines"][0]
+        if any(abs(q["lines"][0][2] - x1) <= tol and abs(q["lines"][0][0] - x0) > 3 * tol for q in one) and not any(
+                q is not p and abs(q["lines"][0][0] - x0) <= tol for q in paras): p["align"] = "right"
     return paras
 
 
@@ -151,6 +230,39 @@ def check_page(img, lines, paras, right):
     return res, over
 
 
+def same_words(spec, targets):
+    """--screen-only: 여러 페이지에 똑같이 나오는 글(발표자 이름, 바닥글, 이어지는 제목)의 번역을 하나로 맞춘다. 페이지마다 따로 요청해 조금씩 다르게 나오기 때문이다.
+    이번에 만들지 않은 페이지의 번역이 있으면 그것을, 없으면 가장 많이 나온 것을 쓴다."""
+    said = {}
+    for n in sorted(spec):
+        for p in spec[n]["paras"]:
+            if p.get("ko") and "{" not in p["ko"] + p["en"]: said.setdefault(p["ko"].strip(), []).append((n, p))
+    for same in said.values():
+        kept = [p["en"] for n, p in same if n not in targets]
+        best = Counter(kept or [p["en"] for _, p in same]).most_common(1)[0][0]
+        for n, p in same:
+            if n in targets: p["en"] = best
+
+
+def save_spec(path, spec, before, work, kept=[]):   # noqa: B006
+    """번역 사양을 쓴다. 이전 것은 work에 남기고 (한 번 실행할 때 한 번), 번역이 달라진 페이지의 짝 목록은 지워 다시 받게 한다."""
+    if path.exists() and not kept:
+        kept.append(work / f"screen_spec_before_{datetime.now():%Y%m%d_%H%M%S}.json")
+        kept[0].write_bytes(path.read_bytes())
+        print(f"이전 {path} → {kept[0]}")
+    kept.append(path)
+    part = path.with_name(path.name + ".part")           # 쓰는 도중에 멈춰도 이전 것이 깨지지 않게
+    part.write_text(json.dumps({n: spec[n] for n in sorted(spec)}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    part.replace(path)
+    pairs, said = Path("align_spec.json"), lambda s, n: [(p["lines"], p["en"]) for p in s[n]["paras"]] if n in s else None     # noqa: E731
+    align = run_all.load_json(pairs)
+    stale = [n for n in align or {} if n in before and said(before, n) != said(spec, n)]
+    if stale:
+        from make_pairs import dump_spec
+        pairs.write_text(dump_spec({n: v for n, v in align.items() if n not in stale}), encoding="utf-8")
+        print(f"번역이 달라져 짝 목록을 다시 받을 페이지: {', '.join(stale)}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("only", nargs="*", help="처리할 페이지 이름 (예: page_07). 빼면 screen_spec.json에 아직 없는 페이지 전부")
@@ -158,6 +270,7 @@ def main():
     ap.add_argument("--pages", default="pages"); ap.add_argument("--lines", default="work/lines")
     ap.add_argument("--ko", default="slides_ko.pptx", help="한국어 강의자료")
     ap.add_argument("--en", default="slides_en.pptx", help="영문 강의자료 (translate_slides.py 결과. 사람이 고친 것도 된다)")
+    ap.add_argument("--screen-only", action="store_true", help="강의자료 없이 화면에 보이는 글만 읽어 번역한다")
     ap.add_argument("--spec", default="screen_spec.json", help="결과 파일")
     ap.add_argument("--model", default="claude-opus-5-5", help="claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5(기본)")
     ap.add_argument("--effort", choices=["low", "medium", "high"], default=None, help="모델이 생각하는 양 (기본: 모델 기본값)")
@@ -168,31 +281,38 @@ def main():
     ap.add_argument("--work", default="work/spec", help="응답과 기록을 남기는 폴더")
     args = ap.parse_args()
 
-    names = sorted(p.stem for p in Path(args.pages).glob("page_*.png"))
+    partial = builds.load(args.pages)
+    names = sorted(p.stem for p in Path(args.pages).glob("page_*.png") if p.stem not in partial)
     if not names:
         raise SystemExit(f"화면 그림이 없습니다: {args.pages} (extract_pages.py를 먼저 실행)")
     for n in args.only:
         if n not in names:
-            raise SystemExit(f"없는 페이지: {n}")
+            raise SystemExit(f"없는 페이지: {n}" + (f" ({partial[n]}가 덜 나타난 화면이라 따로 번역하지 않는다)" if n in partial else ""))
     spec_path = Path(args.spec)
     spec = json.load(open(spec_path, encoding="utf-8")) if spec_path.exists() else {}
     work = Path(args.work); work.mkdir(parents=True, exist_ok=True)
     skipped = set(load_skipped(work))   # 지난번에 "영어로 바꿀 문단 없음"으로 끝난 페이지
+    boxes = run_all.load_json(work / "lines.json") or {}     # 페이지마다 번역을 받을 때의 줄 자리
+    before = dict(spec)
+    if not args.only and not args.show_prompt:               # 페이지가 다르게 나뉘어 없어진 것은 뺀다
+        spec = {n: v for n, v in spec.items() if n in names}
     if args.only:
         targets = [n for n in names if n in args.only]
     elif args.redo or args.show_prompt:
         targets = names
     else:
-        targets = [n for n in names if n not in spec and n not in skipped]
+        moved = set(run_all.moved_lines(Path(".")))          # 줄 자리가 달라졌으면 받아 둔 번역의 줄 번호가 맞지 않는다
+        targets = [n for n in names if n not in spec and n not in skipped or n in moved]
     if not targets:
+        if spec != before: save_spec(spec_path, spec, before, work)
         print("만들 페이지가 없습니다. 이미 있는 페이지를 다시 만들려면 --redo 또는 페이지 이름을 주세요."); return
-    for f in (args.ko, args.en):
+    for f in () if args.screen_only else (args.ko, args.en):
         if not Path(f).is_file():
-            raise SystemExit(f"강의자료가 없습니다: {f}")
-    pairs_all, problems = slide_pairs(args.ko, args.en)
+            raise SystemExit(f"강의자료가 없습니다: {f} (영상만으로 번역하려면 --screen-only)")
+    pairs_all, problems = ({}, []) if args.screen_only else slide_pairs(args.ko, args.en)
+    titles = first_lines(args.lines, names) if args.screen_only else None
     for q in problems:
         print("[확인] " + q)
-    before = json.dumps(spec, ensure_ascii=False, sort_keys=True)
     client = None
     if not args.show_prompt and not args.from_response:
         import anthropic
@@ -205,7 +325,9 @@ def main():
         img = render_en.clean_ink(imread_any(Path(args.pages) / f"{name}.png"))
         lines = json.load(open(Path(args.lines) / f"{name}.json", encoding="utf-8"))
         pairs = pairs_all.get(page_number(name), [])
-        up, marks, prompt, pieces = prompt_parts(img, lines, pairs, args.image_scale)
+        if args.screen_only and not args.from_response and not lines:   # 글이 없는 화면은 요청하지 않는다
+            return img, lines, pairs, [], '{"paras": []}', {"model": None, "seconds": 0.0, "input_tokens": 0, "output_tokens": 0}
+        up, marks, prompt, pieces = prompt_parts(img, lines, pairs, args.image_scale, titles)
         if marks is not None:
             imwrite_any(work / f"{name}_lines.png", marks)
         if args.show_prompt:
@@ -225,10 +347,20 @@ def main():
                 content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(marks)}})
             content.append({"type": "text", "text": prompt})
             tic = time.time()
-            msg = client.messages.create(model=args.model, max_tokens=8000, messages=[{"role": "user", "content": content}], **extra)
-            text = "".join(b.text for b in msg.content if b.type == "text")
-            log.update(seconds=round(time.time() - tic, 1), input_tokens=msg.usage.input_tokens, output_tokens=msg.usage.output_tokens)
+
+            def send(*more):       # more: 앞서 받은 응답과 이어서 물을 말
+                turns = [{"role": "user", "content": content}] + [{"role": r, "content": m} for r, m in zip(("assistant", "user"), more)]
+                msg = client.messages.create(model=args.model, max_tokens=8000, messages=turns, **extra)
+                log["input_tokens"] += msg.usage.input_tokens; log["output_tokens"] += msg.usage.output_tokens
+                return "".join(b.text for b in msg.content if b.type == "text")
+            text = ask_dropped(send, send(), lines, pieces, rs.page_right(lines))
+            log["seconds"] = round(time.time() - tic, 1)
         return img, lines, pairs, pieces, text, log
+
+    def save():
+        (work / "skipped.json").write_text(json.dumps(sorted(skipped)), encoding="utf-8")
+        (work / "lines.json").write_text(json.dumps(boxes), encoding="utf-8")
+        if spec != before or not spec_path.exists(): save_spec(spec_path, spec, before, work)
 
     # 요청은 여러 페이지를 동시에 보내고, 받은 것은 페이지 순서대로 정리한다
     report, total_in, total_out = [], 0, 0
@@ -253,8 +385,13 @@ def main():
             print(f"{name}: 응답을 해석하지 못해 건너뜀 ({type(e).__name__}: {e}). 이 페이지는 이전 내용을 그대로 둔다")
             report.append(f"[빠짐] {name}: 응답을 해석하지 못함")
             continue
-        group_sizes(paras)
+        group_sizes(right_edges(img, paras))
         preview, over = check_page(img, lines, paras, right) if paras else (None, [])
+        if paras and preview is None:           # 써넣을 수 없는 문단이 있으면 그것만 뺀다 (남겨 두면 영문 화면을 만들 때마다 멈춘다)
+            bad = [p for p in paras if check_page(img, lines, [p], right)[0] is None]
+            dropped = [*dropped, *({"en": p["en"], "error": over[0]} for p in bad)]
+            paras = [p for p in paras if p not in bad]
+            preview, over = check_page(img, lines, paras, right) if paras else (None, [])
         if preview is not None:
             imwrite_any(work / f"{name}_en.png", preview)
 
@@ -263,9 +400,9 @@ def main():
         for p, n in zip(paras, notes):
             if n["diff"]:
                 items.append(f"[다름] {name} S{n['src']}: {n['diff']} → {p['en']}")
-            elif n["src"] is None:
+            elif n["src"] is None and not args.screen_only:
                 items.append(f"[화면만] {name}: {p['en']}")
-            elif not (1 <= n["src"] <= len(pairs)):
+            elif n["src"] is not None and not (1 <= n["src"] <= len(pairs)):
                 items.append(f"[확인] {name}: 없는 문단 번호 S{n['src']} → {p['en']}")
         items += [f"[자료만] {name} S{k}: {r['ko']}" for k, r in enumerate(pairs, 1) if k not in used]
         items += [f"[넘침] {name} {o}" for o in over]
@@ -277,21 +414,17 @@ def main():
             spec[name] = {"right": right, "paras": paras}; skipped.discard(name)
         else:   # 영어로 바꿀 문단이 없는 페이지 (다음 실행에서 다시 요청하지 않도록 적어 둔다)
             spec.pop(name, None); skipped.add(name)
-        print(f"{name}: 문단 {len(paras)}개 (강의자료 문장 {len(used)}/{len(pairs)}개 사용)"
+        boxes[name] = run_all.line_boxes(Path("."), name)
+        save()                                  # 도중에 멈춰도 받은 페이지는 다시 요청하지 않게 페이지마다 적는다
+        print(f"{name}: 문단 {len(paras)}개" + ("" if args.screen_only else f" (강의자료 문장 {len(used)}/{len(pairs)}개 사용)")
               + (f", {log['seconds']:.0f}초" if client else "") + (f", 확인할 것 {len(items)}건" if items else ""))
         for q in items:
             print("  " + q)
 
     if args.show_prompt:
         return
-    spec = {n: spec[n] for n in sorted(spec)}
-    (work / "skipped.json").write_text(json.dumps(sorted(skipped)), encoding="utf-8")
-    if json.dumps(spec, ensure_ascii=False, sort_keys=True) != before:
-        if spec_path.exists():
-            keep = work / f"screen_spec_before_{datetime.now():%Y%m%d_%H%M%S}.json"
-            keep.write_bytes(spec_path.read_bytes())
-            print(f"이전 {spec_path} → {keep}")
-        spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    if args.screen_only: same_words(spec, targets)
+    save()
     with open(work / "report.txt", "a", encoding="utf-8") as f:   # 페이지를 나눠 실행해도 기록이 이어지게 덧붙인다
         f.write(f"# {datetime.now():%Y-%m-%d %H:%M} {' '.join(targets)}\n" + "".join(q + "\n" for q in report))
     if client:

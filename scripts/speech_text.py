@@ -37,6 +37,7 @@ Rewrite each numbered line so that a speech synthesizer reads it the way a lectu
   P(X ≤ a) -> the probability that X is less than or equal to A;  1/6 -> one sixth;  1–6 -> one to six;
   Y = g(X) -> Y equals g of X;  ∫ -> the integral of;  [CH14.4.2C] -> chapter fourteen, problem four point two C.
 - Write single-letter constants and variables as capital letters (A, B, X) so they are pronounced as letter names, not as words.
+- The synthesizer cannot read Korean letters: write Korean words as they sound, in simple English spelling (짝수 -> jjack-soo).
 - Plain numbers that a synthesizer already reads correctly (2016, 3.5, 47) can stay as digits.
 - Change nothing else: same meaning, same order, no added or removed content. Keep it as short as the original.
 - If a line needs no change, return it unchanged.

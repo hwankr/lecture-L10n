@@ -23,7 +23,7 @@ import run_all   # noqa: E402
 from jobs import STEP_RESULTS, TERMS   # noqa: E402
 
 VIDEO = "lecture01.mp4"
-RECORDS = [run_all.PPTX, TERMS, "work/spec/skipped.json", "work/run_all/status.json", "work/run_all/*.log",
+RECORDS = [run_all.PPTX, TERMS, "work/spec/skipped.json", "work/spec/lines.json", run_all.VIEW_MARKS, "work/run_all/status.json", "work/run_all/*.log",
            "work/web/job.json", "work/web/run.log"]
 PACKED = {".mp4", ".png", ".jpg", ".jpeg", ".pptx"}   # 이미 압축된 형식은 그대로 담는다
 
@@ -48,7 +48,7 @@ def main():
     lesson = Path(args.lessons) / args.name
     if not lesson.is_dir():
         raise SystemExit(f"차시 폴더가 없습니다: {lesson}")
-    steps = run_all.steps_for(VIDEO, (lesson / TERMS).is_file())
+    steps = run_all.steps_for(VIDEO, (lesson / TERMS).is_file(), video_only=run_all.from_video(lesson))
     todo = run_all.plan(lesson, steps, argparse.Namespace(from_=None, to=None, only=None, force=False, redo_api=False))
     if todo:
         raise SystemExit("아직 끝나지 않은 단계가 있습니다: " + ", ".join(st["name"] for st in todo))

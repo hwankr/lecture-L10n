@@ -41,12 +41,17 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
+import builds         # noqa: E402
 import render_en      # noqa: E402
+import view           # noqa: E402
+from view import px   # noqa: E402
 
 MOVE_KINDS = ("ko", "mixed")   # ink_events.py의 분류 중 영문 화면에서 옮길 대상
 FIT_WARN = 0.5                 # 단어 폭이 글꼴로 잰 폭과 이 비율 넘게 다르면 단어 나누기를 확인하라고 알린다
 GAP_BONUS = 0.3                # 단어를 나눌 때 넓은 빈틈에서 끊는 쪽을 얼마나 쳐 줄지 (단어 폭이 맞는 정도와 견주는 값)
-FAR_PX, FAR_FRAC = 20, 0.6     # 획의 이 비율 넘게가 짝의 한국어 글자에서 FAR_PX보다 멀면, 글자에 한 표시가 아니라 그 위를 지나간 그림·글씨로 본다 (밑줄은 빼고)
+FAR_PX, FAR_FRAC = px(20), 0.6     # 획의 이 비율 넘게가 짝의 한국어 글자에서 FAR_PX보다 멀면, 글자에 한 표시가 아니라 그 위를 지나간 그림·글씨로 본다 (밑줄은 빼고)
+BIG_CIRCLE = 5                     # 감싼 줄들의 높이보다 이만큼 넘게 큰 동그라미는 글자를 감싼 것으로 보지 않는다
+TORN = 12                          # 겹친 필기 때문에 이보다 많은 조각으로 끊긴 (가장 큰 조각이 절반도 안 되는) 획은 옮기지 않는다 (시험한 다섯 강의에서 밑줄이 아닌 획 가운데 잘 옮겨진 것은 많아야 10조각)
 PALETTE = [(40, 40, 220), (0, 140, 255), (0, 170, 0), (200, 120, 0), (170, 0, 170), (0, 150, 150),
            (90, 60, 200), (30, 110, 200), (60, 160, 90), (200, 80, 80), (150, 60, 120), (100, 130, 30)]   # BGR
 PH = re.compile(r"\{F(\d+)\}")
@@ -100,9 +105,9 @@ def split_words(img, line, tokens, xa=None, xb=None):
                 for a in range(j - 1, b):
                     if not np.isfinite(best[j - 1, a]): continue
                     width = runs[b - 1][1] - runs[a][0]
-                    cost = best[j - 1, a] + ((width - want[j - 1]) / (want[j - 1] + 6.0)) ** 2
+                    cost = best[j - 1, a] + ((width - want[j - 1]) / (want[j - 1] + px(6))) ** 2
                     if b < m:          # 넓은 빈틈에서 끊을수록 좋다
-                        cost -= GAP_BONUS * min(runs[b][0] - runs[b - 1][1], 12) / 12.0
+                        cost -= GAP_BONUS * min(runs[b][0] - runs[b - 1][1], px(12)) / px(12)
                     if cost < best[j, b]:
                         best[j, b], back[j, b] = cost, a
         cuts, b = [], m
@@ -113,7 +118,7 @@ def split_words(img, line, tokens, xa=None, xb=None):
         act = np.array([q - p for p, q in words], float)
         scale = act.sum() / exp.sum()
     want = exp * scale
-    fit = float(np.max(np.abs(act - want) / (want + 6.0)))
+    fit = float(np.max(np.abs(act - want) / (want + px(6))))
     ends = {b for _, b in cuts[:-1]}
     cut_gaps = [runs[k][0] - runs[k - 1][1] for k in range(1, m) if k in ends]
     kept_gaps = [runs[k][0] - runs[k - 1][1] for k in range(1, m) if k not in ends]
@@ -207,6 +212,29 @@ def leftovers(chars, used):
     return [decode(v) for v in out]
 
 
+def add_originals(kc, ku, ec, spans, pairs, add, ko_text, en_text):
+    """"응용 계층(application layer)"처럼 한국어 뒤 괄호에 적힌 원어는 영어 문장에서 한 번만 쓰이므로 짝 목록에 없다. 그 위의 필기도 옮길 수 있게 같은 영어 구에 짝짓는다.
+    same_as: 같은 영어 자리를 쓰는 짝의 번호 (두 짝에 걸친 필기를 두 번 그리지 않도록)."""
+    text, whole = "".join(c["ch"] for c in kc), "".join(c["ch"] for c in ec).lower()
+    flat = encode(en_text); pos = [i for i, ch in enumerate(flat) if not ch.isspace()]      # 영어 글자 번호 → 띄어쓰기 있는 글에서의 자리
+    if len(pos) != len(ec) or len(whole) != len(ec): return
+    edge, taken = lambda i: not (0 <= i < len(flat) and flat[i].isalnum()), set()    # 낱말의 끝인지 / 이미 다른 괄호와 짝지은 자리
+    for m in list(re.finditer(r"\(([A-Za-z][^()가-힣]{2,})\)", text)):
+        k, word, hits = m.start(1), m.group(1), []
+        if any(ku[k:m.end(1)]): continue
+        for h in re.finditer("(?=" + re.escape(word.lower()) + ")", whole):      # 다른 낱말 속의 같은 글자는 빼고 (ROM과 from), 복수형은 넣는다
+            z = pos[h.start() + len(word) - 1] + 1
+            if edge(pos[h.start()] - 1) and (edge(z) or not word[-1].isalnum() or flat[z] in "sS" and edge(z + 1)): hits.append(h.start())
+        if not hits: continue
+        before = next((es for ks, es in spans if ks[0] + ks[1] == m.start()), None)      # 괄호 바로 앞 구의 영어에서 가까운 것
+        far = lambda h: max(before[0] - h - len(word), h - before[0] - before[1], 0) if before else 0   # noqa: E731
+        at = min(hits, key=lambda h: (far(h), h in taken, h)); taken.add(at)
+        same = [p["id"] for p, (_, (e0, n)) in zip(pairs, spans) if e0 < at + len(word) and at < e0 + n]
+        spaced = [re.search(r"\s*".join(map(re.escape, word)), t, re.I) for t in (ko_text, en_text)]     # 표에 적을 띄어쓰기 있는 글
+        add(*(q.group(0) if q else word for q in spaced), (k, len(word), 1), (at, len(word), 1), auto=True)
+        pairs[-1]["same_as"] = same
+
+
 def align_para(img, info, ko_texts, pairs_in, next_id=1):
     """문단 하나의 짝 목록을 화면 위치로 바꾼다. 줄 수나 단어 수가 화면과 안 맞으면 AlignError.
     찾지 못한 짝은 건너뛰고 problems에 적는다."""
@@ -219,9 +247,12 @@ def align_para(img, info, ko_texts, pairs_in, next_id=1):
     ys = {li: (l["y0"], l["y1"]) for li, l in enumerate(lines)}
     pairs, problems = [], []
 
+    spans = []          # 짝마다 (한국어 글자의 시작, 길이), (영어 글자의 시작, 길이)
+
     def add(ko, en, ks, es, auto=False):
         for used, (k, n, _) in ((ku, ks), (eu, es)):
             used[k:k + n] = [True] * n
+        spans.append((ks[:2], es[:2]))
         kspan, espan = kc[ks[0]:ks[0] + ks[1]], ec[es[0]:es[0] + es[1]]
         pairs.append({"id": next_id + len(pairs), "ko": ko, "en": en, "ko_boxes": boxes_of(kspan, ys),
                       "ko_box_lines": sorted({c["line"] for c in kspan}), "en_boxes": boxes_of(espan, None), **({"auto": True} if auto else {})})
@@ -242,6 +273,7 @@ def align_para(img, info, ko_texts, pairs_in, next_id=1):
         ks, es = find(kc, ku, tag), find(ec, eu, tag)
         if ks is not None and es is not None:
             add(tag, tag, ks, es, auto=True)
+    add_originals(kc, ku, ec, spans, pairs, add, " ".join(ko_texts), info["en"])
     return {"para": info["para"], "lines": info["lines"], "ko": list(ko_texts), "en": info["en"], "ko_lines": lines, "ko_words": kwords,
             "word_split_margin": int(margin), "word_fit": round(fit, 2), "pairs": pairs, "problems": problems,
             "ko_left": leftovers(kc, ku), "en_left": leftovers(ec, eu),
@@ -288,6 +320,26 @@ def far_fraction(e, m, boxes):
     return float(1 - near.mean())
 
 
+def beside(e, m, boxes):
+    """글자에 한 표시가 아니라 그 옆이나 위에 따로 쓴 글씨·그림인지: 글자를 스치기만 한 글씨 (0.4 넘게가 그 줄의 위아래로 벗어남)와,
+    감싼 줄들보다 훨씬 큰 동그라미 (줄 아래의 필기를 감싸다 글자에 걸친 것)."""
+    top, bot = min(b[1] for b in boxes), max(b[3] for b in boxes)
+    if e["shape"] == "circle": return (e["bbox"][3] - e["bbox"][1]) > BIG_CIRCLE * (bot - top)
+    row = min(b[3] - b[1] for b in boxes)
+    if e["shape"] != "freeform" or e["bbox"][2] - e["bbox"][0] < 2 * row: return False   # 글자 아래에 그린 작은 화살표나 체크 표시는 글자를 따라간다
+    ys, pad = np.nonzero(m)[0] + e["bbox"][1], 0.25 * row
+    return float(((ys < top - pad) | (ys > bot + pad)).mean()) > 0.4
+
+
+def torn(e, m):
+    """이미 있던 필기와 여러 번 겹쳐 잘게 끊긴 획인지. 겹친 곳의 픽셀은 먼저 그은 획의 것이라, 이런 획만 떼어 옮기면 점선처럼 끊긴 조각이 옮겨 가고 제자리에도 흠이 남는다."""
+    if e["shape"] == "underline": return False      # 밑줄은 글자의 아래 끝을 지나며 끊긴 것이고, 조각이 한 줄로 늘어서 있어 옮겨도 모양이 남는다
+    if e.get("mask"): m = cv2.imdecode(np.frombuffer(base64.b64decode(e["mask"]), np.uint8), cv2.IMREAD_GRAYSCALE)
+    joined = cv2.morphologyEx((m > 0).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((view.odd(3),) * 2, np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
+    return n - 1 > TORN and stats[1:, 4].max() < 0.5 * stats[1:, 4].sum()   # 조각이 많아도 거의 다 한 덩어리면 나머지는 작은 점들이다
+
+
 def strokes_on_pairs(events, page_no, paras):
     """필기 획마다 그 아래의 짝을 찾는다 (ink_events.py와 같은 규칙: 밑줄은 바로 위 줄, 둘러싸기는 안쪽, 그 밖은 겹친 곳)."""
     import ink_events
@@ -299,7 +351,7 @@ def strokes_on_pairs(events, page_no, paras):
         by_id.update({str(p["id"]): p for p in pa["pairs"]})
     rows = []
     for e in events:
-        if e["page"] != page_no or e.get("at_entry"): continue
+        if e["page"] != page_no: continue      # 들어올 때 이미 있던 필기(at_entry)도 본다: 글머리표가 하나 더 나타나 페이지 번호만 바뀐 것일 수 있다
         x0, y0, x1, y1 = e["bbox"]
         m = np.zeros((y1 - y0, x1 - x0), np.uint8)
         for c in e["contours"]:
@@ -308,9 +360,10 @@ def strokes_on_pairs(events, page_no, paras):
         cy = y0 + float(np.nonzero(m)[0].mean())
         picked, _ = ink_events.find_targets(e["shape"], e["bbox"], cy, m > 0, lines)
         ids = sorted({int(t[2]) for _, toks in picked for t in toks})
-        far = far_fraction(e, m, [b for i in ids for b in by_id[str(i)]["ko_boxes"]]) if ids and e["shape"] != "underline" else 0.0
+        boxes = [b for i in ids for b in by_id[str(i)]["ko_boxes"]]
+        far = far_fraction(e, m, boxes) if ids and e["shape"] != "underline" else 0.0
         rows.append({"stroke": e["id"], "start": ink_events.mmss(e["t0"]), "shape": ink_events.SHAPE_KO[e["shape"]], "kind": ink_events.KIND_KO[e["kind"]],
-                     "move": e["kind"] in MOVE_KINDS, "pairs": ids, "far": round(far, 2), "drawing": far > FAR_FRAC,
+                     "move": e["kind"] in MOVE_KINDS, "pairs": ids, "far": round(far, 2), "drawing": far > FAR_FRAC or bool(ids) and (beside(e, m, boxes) or torn(e, m)),
                      "ko": " + ".join(by_id[str(i)]["ko"] for i in ids), "en": " + ".join(by_id[str(i)]["en"] for i in ids),
                      "en_boxes": [b for i in ids for b in by_id[str(i)]["en_boxes"]], "speech_ko": e.get("speech_ko", "")})
     return rows
@@ -357,6 +410,10 @@ def main():
 
     spec = json.load(open(args.spec, encoding="utf-8"))
     align = json.load(open(args.align, encoding="utf-8"))
+    spec, partial = builds.expand(spec, args.pages, args.lines)
+    for name, full in partial.items():   # 하나씩 나타나는 슬라이드: 다 나타난 페이지의 짝 가운데 이 화면에 보이는 문단의 것
+        here = [p["lines"] for p in spec[name]["paras"]]
+        if full in align and name not in align: align[name] = [e for e in align[full] if e["lines"] in here]
     events = json.load(open(args.events, encoding="utf-8"))["events"] if Path(args.events).exists() else None
     said = any(e.get("speech_ko") for e in events or [])   # 필기 표에 그때의 말이 있을 때만 함께 적는다 (전체 실행에서는 ink\\events.csv에만 있다)
     out = Path(args.out); (out / "check").mkdir(parents=True, exist_ok=True)
@@ -365,7 +422,8 @@ def main():
         if args.only and name not in args.only: continue
         img, en_img, infos = load_page(name, args.pages, args.lines, spec)
         prep = Path(args.prepared) / f"{name}.png"
-        same = bool(prep.exists() and np.array_equal(imread_any(prep), en_img))
+        was = imread_any(prep) if prep.exists() else None
+        same = was is not None and was.shape == en_img.shape and int(cv2.absdiff(was, en_img).max()) <= 16   # 바탕을 메운 곳의 눈에 띄지 않는 차이는 같은 것으로 본다
         if prep.exists() and not same:
             print(f"  [주의] {name}: 지금 다시 써넣은 영문 화면이 {prep}와 다릅니다 (글꼴이 다른 컴퓨터에서 만든 화면일 수 있음). "
                   f"기록한 영어 위치는 지금 써넣은 화면 기준이므로, render_en.py로 {args.prepared}를 다시 만들어 맞추세요.")
@@ -408,6 +466,9 @@ def main():
             for r in mv:
                 if not r["pairs"]:
                     print(f"    짝을 못 찾은 획 {r['stroke']} ({r['start']}, {r['shape']})")
+    none = out / "none.json"     # 옮길 짝이 있는 페이지가 하나도 없는 영상 (필기가 없는 강의 등): 이 단계가 끝났다는 표시만 남긴다
+    if align: none.unlink(missing_ok=True)
+    else: none.write_text("{}\n", encoding="utf-8"); print("짝이 있는 페이지가 없어 대응표를 만들지 않음")
     print(f"완료 → {out}")
 
 

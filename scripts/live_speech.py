@@ -37,7 +37,7 @@ import numpy as np
 
 import translate_subs as ts            # 같은 scripts 폴더. 슬라이드·용어를 요청문에 넣는 부분을 함께 쓴다
 from apikey import require_key
-from dub import GAP, SR, TOLERANCE, Voice, level, speed_for
+from dub import GAP, SR, TOLERANCE, Voice, aloud, level, speed_for
 from transcribe import extract_audio, find_gpu, load_wav, read_terms
 
 RATE = 16000        # 전사에 넣는 소리의 표본화 주파수
@@ -309,7 +309,7 @@ class Live:
             s["t_first" + tag] = first
             s[key] = en
             if n == 0:
-                s["say"] = say
+                s["say"] = aloud(say)
         except Exception as e:
             s["error" + tag] = f"번역: {type(e).__name__}: {str(e)[:200]}"
         if n == 0:
