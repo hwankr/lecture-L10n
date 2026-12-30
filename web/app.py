@@ -11,6 +11,7 @@
 하는 일:
     - 새 차시: 이름을 정하고 영상(MP4)과 강의자료(PPTX)를 올리면 lessons\\<이름> 폴더에 lecture01.mp4, slides_ko.pptx로 저장한다.
       강의자료는 없어도 된다. 그러면 영상 화면을 읽어 강의자료까지 만든다.
+      영상 파일 대신 유튜브 링크를 넣으면 서버가 영상을 받아 온다. 본인이 올렸거나 허락받은 영상에만 쓴다 (youtube.py).
     - 화면 영역과 펜 색: 영상에서 찾은 슬라이드 영역, 교수 화면에 가린 곳, 펜 색을 그림 위에 보여 주고 고칠 수 있게 한다 (view.json).
     - 실행: python scripts\\run_all.py --lesson <폴더> 를 따로 도는 프로세스로 띄운다 (runner.py). 한 번에 한 차시만 돌고 나머지는 줄을 선다.
     - 진행 상태: run_all.py가 적는 work\\run_all\\status.json과 단계별 로그를 읽어 보여 준다.
@@ -21,11 +22,12 @@
     POST /api/login                           로그인 {"password": "..."}
     POST /api/logout                          로그아웃
     GET  /api/lessons                         차시 목록과 상태
-    POST /api/lessons                         새 차시 폴더 만들기 {"name": "w01-2"}
+    POST /api/lessons                         새 차시 폴더 만들기 {"name": "w01-2"}. "link"를 함께 주면 폴더를 만들기 전에 받을 수 있는 링크인지 본다
     GET  /api/lessons/<이름>                   차시 하나의 상태 (단계, 입력, 결과, 로그 끝부분)
     PUT  /api/lessons/<이름>/inputs/<종류>      입력 올리기. 종류는 video, slides, terms. 본문이 파일 내용 그대로다
+    POST /api/lessons/<이름>/link              유튜브 영상 받기 {"url": "...", "run": 다 받은 뒤 바로 실행할지}
     POST /api/lessons/<이름>/run               실행 (대기 줄에 넣기). 멈췄거나 실패한 차시는 그 단계부터 이어서 한다
-    POST /api/lessons/<이름>/stop              멈추기 (대기 중이면 줄에서 빼기)
+    POST /api/lessons/<이름>/stop              멈추기 (대기 중이면 줄에서 빼기, 영상을 받는 중이면 그만두기)
     POST /api/lessons/<이름>/screen            화면 영역과 펜 색 저장 {"slide": [x, y, 너비, 높이], "cover": [[...], ...], "pens": [{"color": [R, G, B]}, ...]}
     GET  /api/lessons/<이름>/frame?t=<초>      영상의 한 장면 (영역과 펜 색을 고칠 때)
     GET  /api/lessons/<이름>/logs/<단계|run>    단계별 로그, 전체 실행 로그
@@ -57,7 +59,7 @@ STALL = 60          # 이만큼(초) 주고받는 것이 없으면 연결을 끊
 
 def for_viewer(view):
     """보기만 하는 사람에게는 로그와 실행 전 점검 내용(서버의 폴더 경로가 들어 있다)을 빼고 준다."""
-    view.update(problems=[], log=None, has_run_log=False, editable=False, screen=None)
+    view.update(problems=[], log=None, has_run_log=False, editable=False, screen=None, link=None)
     for step in view["steps"]:
         step["log"] = False
     return view
@@ -135,12 +137,16 @@ def create_app(jobs, login=None, demo=False):
     def lessons():
         found = jobs.summaries()
         if g.role != auth.ADMIN:   # 볼 것이 없는 차시와 서버의 폴더 경로는 뺀다
-            return jsonify(lessons=[x for x in found if x["state"] not in ("need_input", "error")], folder="", demo=demo)
+            return jsonify(lessons=[x for x in found if x["state"] not in ("need_input", "fetching", "error")], folder="", demo=demo)
         return jsonify(lessons=found, folder=str(jobs.lessons), demo=demo)
 
     @app.post("/api/lessons")
     def create():
-        name = (request.get_json(silent=True) or {}).get("name", "")
+        data = request.get_json(silent=True)
+        data = data if isinstance(data, dict) else {}
+        name = data.get("name", "")
+        if data.get("link"):   # 폴더부터 만들면 받을 수 없는 링크일 때 빈 차시가 남는다
+            jobs.check_link(data["link"])
         jobs.create(name)
         return jsonify(name=name), 201
 
@@ -152,6 +158,13 @@ def create_app(jobs, login=None, demo=False):
     @app.put("/api/lessons/<name>/inputs/<kind>")
     def put_input(name, kind):
         return jsonify(size=jobs.save_input(name, kind, request.stream))
+
+    @app.post("/api/lessons/<name>/link")
+    def link(name):
+        data = request.get_json(silent=True)
+        data = data if isinstance(data, dict) else {}
+        jobs.fetch(name, data.get("url"), data.get("run"))
+        return jsonify(jobs.view(name))
 
     @app.post("/api/lessons/<name>/run")
     def run(name):

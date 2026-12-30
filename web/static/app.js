@@ -9,7 +9,7 @@ let timer = null;   // 다음에 다시 읽기로 한 예약
 let token = 0;      // 화면이 바뀔 때마다 올라간다. 늦게 온 응답이 다른 화면을 덮지 않게 한다
 let admin = true;   // 올리기와 실행을 할 수 있는지. 보기 비밀번호로 들어왔으면 false (막는 것은 서버가 한다)
 
-const STATE = { need_input: "입력 필요", blocked: "점검 필요", ready: "실행 전", queued: "대기 중", running: "실행 중",
+const STATE = { need_input: "입력 필요", fetching: "영상 받는 중", blocked: "점검 필요", ready: "실행 전", queued: "대기 중", running: "실행 중",
                 done: "완료", failed: "실패", stopped: "멈춤", error: "오류" };
 const STEP = { done: "완료", running: "실행 중", pending: "대기", failed: "실패", stopped: "멈춤", off: "안 함", skipped: "안 함" };
 
@@ -121,14 +121,14 @@ function groupHTML(g, base) {
     }).join("");
   }
   const count = g.files.length > 1 ? ` <span class="muted">${g.files.length}개</span>` : "";
-  return `<div class="group"><h3>${esc(g.label)}${count}</h3><p class="muted">${esc(g.note)}</p>${body}</div>`;
+  return `<div class="group"><h3>${esc(g.label)}${count}</h3>${g.note ? `<p class="muted">${esc(g.note)}</p>` : ""}${body}</div>`;
 }
 
 // 표나 글 파일의 앞부분을 채운다
 async function fillPeek(el) {
   if (el.dataset.filled) return;
   el.dataset.filled = "1";
-  el.innerHTML = `<p class="muted">불러오는 중입니다.</p>`;
+  el.innerHTML = `<p class="muted">불러오는 중</p>`;
   try {
     const res = await fetch(el.dataset.url);
     if (!res.ok) throw new Error(`${res.status}`);
@@ -136,15 +136,15 @@ async function fillPeek(el) {
     let cut = "";
     if (el.dataset.kind === "table") {
       const rows = parseCSV(text, ROWS + 2);
-      if (rows.length > ROWS + 1) { rows.pop(); cut = `앞의 ${ROWS}줄만 보입니다.`; }
+      if (rows.length > ROWS + 1) { rows.pop(); cut = `앞 ${ROWS}줄만 표시`; }
       const line = (r, tag) => `<tr>${r.map((c) => `<${tag}>${esc(c)}</${tag}>`).join("")}</tr>`;
       el.innerHTML = `<div class="sheet" tabindex="0"><table><thead>${line(rows[0] || [], "th")}</thead>
         <tbody>${rows.slice(1).map((r) => line(r, "td")).join("")}</tbody></table></div>`;
     } else {
-      if (text.length > CHARS) cut = "앞부분만 보입니다.";
+      if (text.length > CHARS) cut = "앞부분만 표시";
       el.innerHTML = `<pre class="log" tabindex="0">${esc(text.slice(0, CHARS))}</pre>`;
     }
-    if (cut) el.insertAdjacentHTML("beforeend", `<p class="muted cut">${cut} 전체는 내려받아 봅니다.</p>`);
+    if (cut) el.insertAdjacentHTML("beforeend", `<p class="muted cut">${cut}</p>`);
   } catch (e) {
     delete el.dataset.filled;
     el.innerHTML = `<p class="error">파일을 읽지 못했습니다 (${esc(e.message)}).</p>`;
@@ -161,7 +161,7 @@ async function toggleResults(name, step) {
     const row = document.createElement("tr");
     row.className = "results";
     row.dataset.results = step;
-    row.innerHTML = `<td colspan="5"><div class="inside"><p class="muted">불러오는 중입니다.</p></div></td>`;
+    row.innerHTML = `<td colspan="5"><div class="inside"><p class="muted">불러오는 중</p></div></td>`;
     tr.after(row);
     markOpen(step);
     const cell = row.firstElementChild.firstElementChild;
@@ -190,7 +190,7 @@ function showList() {
   view.innerHTML = `
     <div class="head"><h1>차시</h1><a class="btn primary" href="#/new" data-admin>새 차시 만들기</a></div>
     <div id="demo"></div>
-    <div id="list" class="card rows"><p class="muted pad">불러오는 중입니다.</p></div>`;
+    <div id="list" class="card rows"><p class="muted pad">불러오는 중</p></div>`;
   const tick = async () => {
     let data = null, error = null;
     try { data = await api("GET", "/lessons"); } catch (e) { error = e; }
@@ -209,10 +209,10 @@ function nowText(running) {
 }
 
 function drawList(data) {
-  setHTML($("#demo"), data.demo ? `<div class="notice info">시험 모드입니다. 실제 단계 대신 몇 초짜리 가짜 단계가 돌고, 결과 파일은 올린 파일의 사본입니다.</div>` : "");
+  setHTML($("#demo"), data.demo ? `<div class="notice info">시험 모드</div>` : "");
   foot.textContent = data.folder ? `차시 폴더: ${data.folder}` : "";
   if (!data.lessons.length) {
-    setHTML($("#list"), `<p class="muted pad">${admin ? "아직 차시가 없습니다. 강의 영상을 올려 새 차시를 만듭니다." : "아직 볼 수 있는 차시가 없습니다."}</p>`);
+    setHTML($("#list"), `<p class="muted pad">아직 차시가 없습니다.</p>`);
     return;
   }
   setHTML($("#list"), data.lessons.map((l) => {
@@ -222,7 +222,7 @@ function drawList(data) {
       <span class="name">${esc(l.name)}</span>
       <span>${badge(l.state)}</span>
       ${meter(l.done, l.total, l.state)}
-      <span class="note">${l.total ? `${l.done}/${l.total} 단계 · ` : ""}${esc(note)}</span>
+      <span class="note">${[l.total ? `${l.done}/${l.total} 단계` : "", esc(note)].filter(Boolean).join(" · ")}</span>
     </a>`;
   }).join(""));
 }
@@ -237,26 +237,43 @@ function showNew() {
     <form id="new" class="card form" autocomplete="off">
       <label>차시 이름
         <input type="text" name="name" required maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_\\-]*" placeholder="w01-2">
-        <small>영문, 숫자, -, _ 만 씁니다. 이 이름으로 차시 폴더가 생깁니다.</small>
+        <small>영문, 숫자, -, _</small>
       </label>
-      <label>강의 영상 (MP4)
-        <input type="file" name="video" accept=".mp4,video/mp4" required>
-        <small>한국어 강의를 녹화한 영상입니다.</small>
-      </label>
-      <label>한국어 강의자료 (PPTX, 없어도 됩니다)
+      <fieldset class="source">
+        <legend>강의 영상</legend>
+        <div class="pick">
+          <label><input type="radio" name="from" value="file" checked><span>MP4 파일</span></label>
+          <label><input type="radio" name="from" value="link"><span>유튜브 링크</span></label>
+        </div>
+        <div data-from="file">
+          <input type="file" name="video" accept=".mp4,video/mp4" aria-label="강의 영상 파일 (MP4)" required>
+        </div>
+        <div data-from="link" hidden>
+          <input type="text" name="link" inputmode="url" maxlength="300" placeholder="https://www.youtube.com/watch?v=..." aria-label="유튜브 영상 링크">
+        </div>
+      </fieldset>
+      <label>한국어 강의자료 (PPTX, 선택)
         <input type="file" name="slides" accept=".pptx">
-        <small>영상에 나오는 슬라이드의 원본입니다. 슬라이드 순서가 영상의 페이지 순서와 같아야 합니다. 없으면 영상 화면을 읽어 강의자료까지 만듭니다.</small>
       </label>
-      <label>용어 힌트 (없어도 됩니다)
-        <textarea name="terms" rows="4" placeholder="한 줄에 용어 하나&#10;교수 이름, 과목 용어, 표기법"></textarea>
-        <small>말소리를 글로 옮길 때 이 표기대로 받아쓸 가능성이 높아집니다.</small>
+      <label>용어 힌트 (선택)
+        <textarea name="terms" rows="4" placeholder="한 줄에 하나씩"></textarea>
       </label>
-      <label class="check"><input type="checkbox" name="run" checked> 올린 뒤 바로 실행</label>
+      <label class="check"><input type="checkbox" name="run" checked> 바로 실행</label>
       <div id="ups"></div>
       <div id="newmsg"></div>
       <button class="btn primary" type="submit">올리기</button>
     </form>`;
-  $("#new").addEventListener("submit", submitNew);
+  const form = $("#new");
+  form.addEventListener("submit", submitNew);
+  // 고른 쪽의 칸만 보이고, 그쪽 칸만 꼭 채우게 한다
+  const pick = () => {
+    const from = form.elements.from.value;
+    for (const el of form.querySelectorAll("[data-from]")) el.hidden = el.dataset.from !== from;
+    form.elements.video.required = from === "file";
+    form.elements.link.required = from === "link";
+    $("button[type=submit]", form).textContent = from === "link" ? "가져오기" : "올리기";
+  };
+  for (const el of form.elements.from) el.addEventListener("change", pick);
 }
 
 async function submitNew(ev) {
@@ -265,7 +282,8 @@ async function submitNew(ev) {
   const form = ev.target;
   const name = form.elements.name.value.trim();
   const terms = form.elements.terms.value.trim();
-  const jobs = [["video", "강의 영상", form.elements.video.files[0]]];
+  const link = form.elements.from.value === "link" ? form.elements.link.value.trim() : "";
+  const jobs = link ? [] : [["video", "강의 영상", form.elements.video.files[0]]];
   if (form.elements.slides.files[0]) jobs.push(["slides", "한국어 강의자료", form.elements.slides.files[0]]);
   if (terms) jobs.push(["terms", "용어 힌트", terms + "\n"]);
   const autorun = form.elements.run.checked;
@@ -278,7 +296,7 @@ async function submitNew(ev) {
   setHTML($("#newmsg"), "");
   let created = false;
   try {
-    await api("POST", "/lessons", { name });
+    await api("POST", "/lessons", link ? { name, link } : { name });
     created = true;
     draw();
     for (let i = 0; i < jobs.length; i++) {
@@ -286,12 +304,13 @@ async function submitNew(ev) {
       prog[i] = 1;
       if (my === token) draw();
     }
-    if (autorun) await api("POST", `/lessons/${name}/run`).catch(() => {});   // 시작하지 못한 이유는 차시 화면에 나온다
+    if (link) await api("POST", `/lessons/${name}/link`, { url: link, run: autorun });   // 영상은 서버가 받고, 다 받으면 스스로 실행한다
+    else if (autorun) await api("POST", `/lessons/${name}/run`).catch(() => {});   // 시작하지 못한 이유는 차시 화면에 나온다
     if (my === token) location.hash = `#/l/${name}`;
   } catch (e) {
     if (my !== token) return;
     for (const el of form.elements) el.disabled = false;
-    const more = created ? ` 차시 폴더는 만들어졌습니다. <a href="#/l/${esc(name)}">차시 화면</a>에서 빠진 파일을 올릴 수 있습니다.` : "";
+    const more = created ? ` <a href="#/l/${esc(name)}">차시 화면</a>에서 이어서 올릴 수 있습니다.` : "";
     setHTML($("#newmsg"), `<div class="notice bad">${esc(e.message)}${more}</div>`);
   }
 }
@@ -323,8 +342,7 @@ function drawScreen(name, d, local) {
   const e = local.screen, s = e || d.screen, base = `/api/lessons/${name}`;
   const src = e && e.t != null ? `${base}/frame?t=${e.t}` : `${base}/files/work/view/frame.jpg?v=${d.screen.mark}`;
   setHTML($("#screenhead"), `<h2>화면 영역과 펜 색 ${d.screen.checked ? "" : `<span class="badge blocked">확인 전</span>`}</h2>
-    <p class="muted">${e ? "네모를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다." : (d.screen.checked ? "확인한 값입니다." : "영상에서 자동으로 찾은 값입니다. 맞는지 확인해 주세요.")}
-    초록은 슬라이드, 주황은 교수 화면처럼 슬라이드를 가린 곳입니다.${d.editable ? "" : " 실행 중에는 고칠 수 없습니다. 틀렸으면 멈춘 뒤에 고칩니다."}</p>`);
+    <p class="muted">초록: 슬라이드 · 주황: 가린 곳${d.editable ? "" : " · 실행 중에는 고칠 수 없음"}</p>`);
   const img = $("#shot img");
   if (img.getAttribute("src") !== src) img.src = src;
   setHTML($("#marks"), rectsSVG(s, d.screen.frame, !!e));
@@ -401,7 +419,7 @@ function showLesson(name) {
   view.innerHTML = `
     <p class="crumb"><a href="#/">차시 목록</a> / ${esc(name)}</p>
     <div class="head">
-      <div id="title"><p class="muted">불러오는 중입니다.</p></div>
+      <div id="title"><p class="muted">불러오는 중</p></div>
       <div id="actions" class="actions"></div>
     </div>
     <div id="error"></div>
@@ -448,7 +466,7 @@ function showLesson(name) {
     if (local.screen && (!local.data || !local.data.screen)) local.screen = null;
     if (error && !local.data) setHTML($("#error"), `<div class="notice bad">${esc(error.message)}</div>`);
     draw();
-    const busy = local.data && ["running", "queued"].includes(local.data.state);
+    const busy = local.data && ["running", "queued", "fetching"].includes(local.data.state);
     timer = setTimeout(tick, busy ? 2000 : 5000);
   };
   const act = async (path, body) => {
@@ -467,6 +485,7 @@ function showLesson(name) {
     if (!el || el.disabled) return;
     const what = el.dataset.act;
     if (what === "run") act("run");
+    else if (what === "link") act("link", { url: local.data.link.url, run: local.data.link.run });
     else if (what === "stop") { local.confirmStop = true; draw(); }
     else if (what === "stop-yes") act("stop");
     else if (what === "stop-no") { local.confirmStop = false; draw(); }
@@ -516,26 +535,30 @@ function drawLesson(name, d, local) {
 
   // 머리: 상태, 단추, 단계 막대
   let buttons = "";
-  if (d.state === "running" || d.state === "queued") {
+  if (["running", "queued", "fetching"].includes(d.state)) {
+    const [ask, stop] = { queued: ["대기 줄에서 뺄까요?", "줄에서 빼기"], fetching: ["그만 받을까요?", "그만 받기"],
+                          running: ["멈출까요? 지금 단계는 처음부터 다시 합니다.", "멈추기"] }[d.state];
     buttons = local.confirmStop
-      ? `<span class="muted">${d.state === "queued" ? "대기 줄에서 뺄까요?" : "멈출까요? 지금 도는 단계는 다음에 처음부터 다시 합니다."}</span>
-         <button class="btn danger" data-act="stop-yes" ${can ? "" : "disabled"}>${d.state === "queued" ? "줄에서 빼기" : "멈추기"}</button>
+      ? `<span class="muted">${ask}</span>
+         <button class="btn danger" data-act="stop-yes" ${can ? "" : "disabled"}>${stop}</button>
          <button class="btn" data-act="stop-no">계속 두기</button>`
-      : `<button class="btn danger" data-act="stop">${d.state === "queued" ? "줄에서 빼기" : "멈추기"}</button>`;
+      : `<button class="btn danger" data-act="stop">${stop}</button>`;
   } else if (["ready", "stopped", "failed"].includes(d.state)) {
     const label = d.state === "failed" ? "다시 실행" : (d.state === "stopped" || d.done ? "이어서 실행" : "실행");
     buttons = `<button class="btn primary" data-act="run" ${can ? "" : "disabled"}>${label}</button>`;
   } else if (d.state === "blocked") {
-    buttons = `<button class="btn primary" disabled title="아래 항목을 고치면 실행할 수 있습니다">실행</button>`;
+    buttons = `<button class="btn primary" disabled>실행</button>`;
+  } else if (d.state === "need_input" && d.link) {
+    buttons = `<button class="btn primary" data-act="link" ${can ? "" : "disabled"}>링크에서 다시 받기</button>`;
   } else if (d.state === "need_input") {
-    buttons = `<button class="btn primary" disabled title="빠진 입력 파일을 올리면 실행할 수 있습니다">실행</button>`;
+    buttons = `<button class="btn primary" disabled>실행</button>`;
   }
   const meta = [];
   if (d.running.length === 1) meta.push(`이 단계 ${clock(d.running[0].elapsed)}째`);
   if (d.run && d.state === "running") meta.push(`시작한 지 ${clock(d.run.seconds)}`);
-  else if (d.run && d.run.finished) meta.push(`마지막 실행 ${d.run.finished.replace("T", " ")} 종료, ${clock(d.run.seconds)} 걸림`);
+  else if (d.run && d.run.finished) meta.push(`마지막 실행 ${d.run.finished.slice(0, 16).replace("T", " ")} · ${clock(d.run.seconds)}`);
   // 구역마다 따로 그린다. 2초마다 바뀌는 것(걸린 시간)과 단추를 한 구역에 두면, 누르는 사이에 단추가 새로 그려져 누른 것이 사라진다
-  setHTML($("#title"), `<h1>${esc(name)} ${badge(d.state)}</h1><p class="msg">${esc(d.message)}</p>`);
+  setHTML($("#title"), `<h1>${esc(name)} ${badge(d.state)}</h1>${d.message ? `<p class="msg">${esc(d.message)}</p>` : ""}`);
   setHTML($("#actions"), admin ? buttons : "");
   setHTML($("#error"), local.error ? `<div class="notice bad">${esc(local.error)}</div>` : "");
   // 진행: 막대는 같은 요소의 폭만 바꿔서, 단계가 끝날 때마다 부드럽게 차오르게 한다
@@ -551,21 +574,24 @@ function drawLesson(name, d, local) {
   const li = (p) => `<li>${esc(p)}</li>`;
   const more = d.problems.slice(2);
   setHTML($("#problems"), d.problems.length ? `
-    <div class="notice"><h2>시작하기 전에 고쳐야 할 것</h2>
+    <div class="notice"><h2>고쳐야 할 것</h2>
     <ul>${d.problems.slice(0, 2).map(li).join("")}</ul>
     ${more.length ? `<details><summary>${more.length}개 더 보기</summary><ul>${more.map(li).join("")}</ul></details>` : ""}</div>` : "");
 
   drawScreen(name, d, local);
 
-  // 입력
+  // 입력. 유튜브 링크로 받는 차시는 영상 줄 아래에 제목과 링크를 보인다
+  const from = d.link ? `<small>${d.link.title ? esc(d.link.title) + (d.link.channel ? ` (${esc(d.link.channel)})` : "") + (d.link.length ? `, ${clock(d.link.length)}` : "") + "<br>" : ""}
+    <a href="${esc(d.link.url)}" target="_blank" rel="noopener">${esc(d.link.url)}</a></small>` : "";
   setHTML($("#inputs"), `<h2>입력</h2><ul class="files">${d.inputs.map((f) => {
     let side;
     if (f.present) side = size(f.size);
+    else if (f.kind === "video" && d.state === "fetching") side = d.link.got ? size(d.link.got) + (d.link.total ? ` / ${size(d.link.total)}` : "") : "기다리는 중";
     else if (f.kind in local.ups) side = `올리는 중 ${Math.round(local.ups[f.kind] * 100)}%`;
     else if (d.editable && (f.required || !d.done)) side = `<input type="file" data-kind="${esc(f.kind)}" accept="${esc(f.accept)}" aria-label="${esc(f.label)} 올리기">`;
     else side = "없음";
-    const hint = f.present ? f.file : f.required ? "아직 없습니다" : f.kind === "slides" ? "없으면 영상 화면에서 만듭니다" : "없어도 됩니다";
-    return `<li><div class="what">${esc(f.label)}<small>${esc(hint)}</small></div><div class="side">${side}</div></li>`;
+    const hint = f.present ? f.file : !f.required && d.editable && !d.done ? "선택" : "";
+    return `<li><div class="what">${esc(f.label)}${hint ? `<small>${esc(hint)}</small>` : ""}${f.kind === "video" ? from : ""}</div><div class="side">${side}</div></li>`;
   }).join("")}</ul>`);
 
   // 결과: 영문 강의자료는 내려받기, 영상은 판 고르기 + 재생 + 내려받기
@@ -575,7 +601,7 @@ function drawLesson(name, d, local) {
   const link = (o) => `${base}/files/${o.file}`;
   setHTML($("#outputs"), `<h2>결과</h2>
     <ul class="files">${docs.map((o) => `<li>
-      <div class="what">${esc(o.label)}<small>${esc(o.note)}</small></div>
+      <div class="what">${esc(o.label)}${o.note ? `<small>${esc(o.note)}</small>` : ""}</div>
       <div class="side">${o.ready ? `${size(o.size)} &nbsp;<a class="btn small" href="${link(o)}?download=1">내려받기</a>` : "아직 없음"}</div>
     </li>`).join("")}</ul>
     <div class="tabs" role="tablist" aria-label="최종 영상의 판">${videos.map((o) => `
@@ -583,9 +609,9 @@ function drawLesson(name, d, local) {
         aria-selected="${o === picked}">${esc(o.label)}</button>`).join("")}</div>
     ${picked ? `
       <video controls preload="metadata" src="${link(picked)}"></video>
-      <div class="under"><span>${esc(picked.note)} · ${size(picked.size)}</span>
+      <div class="under"><span>${size(picked.size)}</span>
         <a class="btn small" href="${link(picked)}?download=1">내려받기</a></div>`
-    : `<div class="empty">최종 영상은 모든 단계가 끝나면 여기에 나옵니다.</div>`}`);
+    : `<div class="empty">아직 영상이 없습니다.</div>`}`);
 
   // 단계 표: 줄마다 따로 그린다 (실행 중인 줄만 2초마다 바뀐다)
   const rows = $("#steprows");

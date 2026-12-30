@@ -10,6 +10,7 @@
     <차시>/work/web/run.log           run_all.py가 화면에 찍는 내용 전체
     <차시>/work/web/queued            대기 줄에 있다는 표시 (넣은 시각)
     <차시>/work/web/stop              멈추라는 표시
+    <차시>/work/web/link.json         유튜브 링크로 받는 차시: 링크, 제목, 받은 결과
 
 실행 중이 아닐 때 단계가 어디까지 됐는지는 run_all.py --list와 같은 방법으로 판단한다 (run_all.py의 함수를 그대로 부른다).
 그래서 웹을 거치지 않고 명령줄에서 돌린 차시도 같은 상태로 보인다.
@@ -18,6 +19,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -26,6 +28,8 @@ import traceback
 import zipfile
 from datetime import datetime
 from pathlib import Path
+
+import youtube
 
 HERE = Path(__file__).resolve().parent
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
@@ -37,47 +41,47 @@ PPTX = "slides_ko.pptx"
 TERMS = "terms_ko.txt"
 
 OUTPUT_LABELS = {
-    "slides_en.pptx": ("영문 강의자료", "PowerPoint에서 고칠 수 있는 PPTX"),
-    "slides_ko_video.pptx": ("한국어 강의자료", "영상 화면에서 되살린 PPTX"),
-    "out/out_en_ink_dub.mp4": ("영어 음성", "영문 화면 + 옮긴 필기 + 영어 자막 + 영어 음성"),
-    "out/out_en_ink_dub_bg.mp4": ("영어 음성 + 원래 소리", "영문 화면 + 옮긴 필기 + 영어 자막 + 영어 음성, 원래 강의 소리를 작게 깐 것"),
-    "out/out_en_ink_subs.mp4": ("자막만", "영문 화면 + 옮긴 필기 + 영어 자막, 소리는 원래 강의"),
+    "slides_en.pptx": ("영문 강의자료", "PPTX"),
+    "slides_ko_video.pptx": ("한국어 강의자료", "PPTX"),
+    "out/out_en_ink_dub.mp4": ("영어 음성", ""),
+    "out/out_en_ink_dub_bg.mp4": ("영어 음성 + 원래 소리", ""),
+    "out/out_en_ink_subs.mp4": ("자막만", ""),
 }
 
 
-# 단계마다 화면에서 펼쳐 볼 수 있는 결과: (차시 폴더 안의 경로나 무늬, 이름, 설명). 없는 파일은 화면에 나오지 않는다.
+# 단계마다 화면에서 펼쳐 볼 수 있는 결과: (차시 폴더 안의 경로나 무늬, 이름, 그림을 읽는 데 꼭 필요한 설명). 없는 파일은 화면에 나오지 않는다.
 STEP_RESULTS = {
-    "view": [("work/view/check.jpg", "찾은 영역과 펜 색", "초록 테두리가 슬라이드, 왼쪽 위 네모가 펜 색"),
-             ("work/view/frame.jpg", "확인한 화면", "영역과 펜 색을 확인할 때 쓰는 영상의 한 장면")],
-    "deck": [("slides_en.pptx", "영문 강의자료", "화면에서 읽은 글을 번역해 만든 PPTX"),
-             ("slides_ko_video.pptx", "한국어 강의자료", "영상 화면에서 되살린 원래 강의자료")],
-    "pptx": [("slides_en.pptx", "영문 강의자료", "번역하고 레이아웃을 보정한 PPTX"),
-             ("work/pptx/translate.csv", "문단별 번역", "원문과 번역문"),
-             ("work/pptx/fix.csv", "레이아웃 보정 기록", "넘친 글상자를 어떻게 맞췄는지")],
-    "slides": [("ko/*", "한국어 슬라이드", "강의자료를 슬라이드마다 내보낸 그림")],
-    "timeline": [("timeline.csv", "페이지 시간표", "몇 초에 몇 페이지가 떠 있는지"),
-                 ("work/check/*.jpg", "구간별 확인 그림", "영상 화면과, 같은 페이지로 판단한 슬라이드")],
-    "pages": [("pages/*.png", "페이지별 화면", "필기를 지운 영상 화면")],
-    "lines": [("work/lines/*.json", "글자 줄 위치", "페이지마다 찾은 줄의 자리와 글자")],
-    "spec": [("work/spec/*_en.png", "써넣어 본 화면", "번역을 줄 자리에 넣어 본 것"),
-             ("work/spec/*_lines.png", "줄 번호를 표시한 화면", "번역을 요청할 때 함께 보낸 그림"),
-             ("screen_spec.json", "화면 번역 사양", "줄 자리마다 써넣을 영어 문장")],
-    "render": [("prepared_en/*.png", "영문 화면", "번역을 원본 줄 자리에 써넣은 화면"),
-               ("pages_ko/*.png", "한국어 화면", "페이지를 알아볼 때 비교하는 원본 화면")],
-    "transcribe": [("subs/ko.srt", "한국어 전사", "시각이 붙은 한국어 자막")],
-    "translate": [("subs/en.srt", "영어 자막", "전사를 번역한 자막")],
-    "say": [("dub/say.json", "읽을 문장", "자막 문장(en)과 소리 내어 읽을 문장(say)")],
-    "dub": [("dub/en.wav", "영어 음성", "합성한 음성만"),
-            ("dub/report.csv", "음성 배치 기록", "문장마다 시작 시각, 밀린 시간, 빠르기")],
-    "ink": [("ink/check/*.jpg", "필기 확인 그림", "지우기 직전 화면에 획 번호와 분류를 표시한 것"),
-            ("ink/summary.txt", "요약", "획 수와 분류별 집계")],
-    "ink_table": [("ink/events.csv", "획 목록", "획마다 시각, 자리, 모양, 무엇에 한 필기인지, 그때 한 말")],
-    "pairs": [("align_spec.json", "짝 목록", "한국어 구와 영어 구"),
-              ("work/pairs/*_lines.png", "줄 그림", "짝 목록을 요청할 때 보낸 그림")],
-    "align": [("align/check/*.jpg", "대응 확인 그림", "위는 한국어 화면, 아래는 영문 화면. 같은 번호와 색이 한 짝"),
-              ("align/page_??.csv", "대응표", "짝마다 양쪽 화면에서의 자리")],
-    "move": [("out/out_en_ink.mp4", "필기를 옮긴 영상", "영문 화면 + 옮긴 필기, 소리는 원래 강의"),
-             ("out/move_ink_report.csv", "옮긴 필기 목록", "획마다 어느 구에서 어느 구로 옮겼는지")],
+    "view": [("work/view/check.jpg", "찾은 영역과 펜 색", "초록: 슬라이드 · 왼쪽 위 네모: 펜 색"),
+             ("work/view/frame.jpg", "확인한 화면", "")],
+    "deck": [("slides_en.pptx", "영문 강의자료", ""),
+             ("slides_ko_video.pptx", "한국어 강의자료", "")],
+    "pptx": [("slides_en.pptx", "영문 강의자료", ""),
+             ("work/pptx/translate.csv", "문단별 번역", ""),
+             ("work/pptx/fix.csv", "레이아웃 보정 기록", "")],
+    "slides": [("ko/*", "한국어 슬라이드", "")],
+    "timeline": [("timeline.csv", "페이지 시간표", ""),
+                 ("work/check/*.jpg", "구간별 확인 그림", "")],
+    "pages": [("pages/*.png", "페이지별 화면", "")],
+    "lines": [("work/lines/*.json", "글자 줄 위치", "")],
+    "spec": [("work/spec/*_en.png", "써넣어 본 화면", ""),
+             ("work/spec/*_lines.png", "줄 번호를 표시한 화면", ""),
+             ("screen_spec.json", "화면 번역 사양", "")],
+    "render": [("prepared_en/*.png", "영문 화면", ""),
+               ("pages_ko/*.png", "한국어 화면", "")],
+    "transcribe": [("subs/ko.srt", "한국어 전사", "")],
+    "translate": [("subs/en.srt", "영어 자막", "")],
+    "say": [("dub/say.json", "읽을 문장", "")],
+    "dub": [("dub/en.wav", "영어 음성", ""),
+            ("dub/report.csv", "음성 배치 기록", "")],
+    "ink": [("ink/check/*.jpg", "필기 확인 그림", ""),
+            ("ink/summary.txt", "요약", "")],
+    "ink_table": [("ink/events.csv", "획 목록", "")],
+    "pairs": [("align_spec.json", "짝 목록", ""),
+              ("work/pairs/*_lines.png", "줄 그림", "")],
+    "align": [("align/check/*.jpg", "대응 확인 그림", "같은 번호와 색이 한 짝"),
+              ("align/page_??.csv", "대응표", "")],
+    "move": [("out/out_en_ink.mp4", "필기를 옮긴 영상", ""),
+             ("out/move_ink_report.csv", "옮긴 필기 목록", "")],
     "ink_subs": [("out/out_en_ink_subs.mp4", *OUTPUT_LABELS["out/out_en_ink_subs.mp4"])],
     "merge": [("out/out_en_ink_dub.mp4", *OUTPUT_LABELS["out/out_en_ink_dub.mp4"]),
               ("out/out_en_ink_dub_bg.mp4", *OUTPUT_LABELS["out/out_en_ink_dub_bg.mp4"])],
@@ -167,7 +171,7 @@ def check_upload(kind, path):
                 if "ppt/presentation.xml" not in z.namelist():
                     return "PowerPoint(.pptx) 파일이 아닙니다."
         except zipfile.BadZipFile:
-            return "PowerPoint(.pptx) 파일이 아닙니다. (.ppt 파일은 PowerPoint에서 .pptx로 저장해서 올립니다)"
+            return "PowerPoint(.pptx) 파일이 아닙니다."
     elif kind == "terms":
         raw = path.read_bytes()
         for enc in ("utf-8-sig", "cp949"):   # 메모장에서 ANSI로 저장한 파일도 받는다
@@ -177,7 +181,7 @@ def check_upload(kind, path):
             except UnicodeDecodeError:
                 continue
         else:
-            return "용어 힌트를 읽지 못했습니다. UTF-8로 저장해서 올립니다."
+            return "용어 힌트를 읽지 못했습니다 (UTF-8만 가능)."
         path.write_text(text.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
     return ""
 
@@ -202,6 +206,8 @@ class Jobs:
         self.lengths = {}                    # 영상 파일 → 길이(초)
         self.queue = []
         self.proc, self.proc_name = None, None
+        self.fetches = {}                    # 유튜브에서 영상을 받고 있는 차시 → 진행 (받는 일은 이 서버 안에서 한다)
+        self.fetch_turn = threading.Lock()   # 한 번에 하나씩 받는다
 
     # ---------- 차시 폴더 ----------
 
@@ -215,7 +221,7 @@ class Jobs:
 
     def create(self, name):
         if not NAME_RE.fullmatch(name or "") or name.lower() in RESERVED:
-            raise Refused("차시 이름은 영문, 숫자, -, _ 만 쓰고 영문이나 숫자로 시작합니다 (40자까지).", 400)
+            raise Refused("차시 이름은 영문, 숫자, -, _ 로 40자까지입니다.", 400)
         try:
             (self.lessons / name).mkdir()
         except FileExistsError:
@@ -232,10 +238,12 @@ class Jobs:
         def check():
             if self.run_state(name)[0] or name in self.queue:
                 raise Refused("실행 중이거나 대기 중인 차시의 입력은 바꿀 수 없습니다.")
+            if name in self.fetches:
+                raise Refused("유튜브에서 영상을 받는 중에는 입력을 올릴 수 없습니다.")
             if kind == "slides" and self.run_all.from_video(lesson) and self.run_all.exists(lesson, "timeline.csv"):
-                raise Refused("강의자료 없이 영상만으로 만들기 시작한 차시입니다. 강의자료를 쓰려면 새 차시를 만듭니다.")
+                raise Refused("강의자료 없이 만들기 시작한 차시입니다. 새 차시를 만들어 주세요.")
             if dest.exists():
-                raise Refused(f"{spec['label']}은(는) 이미 있습니다. 입력을 바꾸려면 새 차시를 만듭니다.")
+                raise Refused(f"{spec['label']}은(는) 이미 있습니다.")
         check()
         part = dest.with_name(dest.name + ".part")
         size = 0
@@ -254,6 +262,112 @@ class Jobs:
             part.unlink(missing_ok=True)   # 올리다 끊겼거나 맞지 않는 파일
         self.plans.pop(name, None)
         return dest.stat().st_size
+
+    # ---------- 유튜브 링크 ----------
+
+    def check_link(self, url):
+        """받을 수 있는 링크인지 본다. 맞으면 영상 번호를 돌려준다."""
+        vid = youtube.video_id(url)
+        if not vid:
+            raise Refused("유튜브 영상 링크가 아닙니다.", 400)
+        why = youtube.problem()
+        if why:
+            raise Refused(why)
+        return vid
+
+    def fetch(self, name, url, autorun):
+        """유튜브 영상을 받기 시작한다. 다 받으면 올린 것과 같은 이름으로 두고, autorun이면 바로 실행한다."""
+        lesson = self.dir(name)
+        vid = self.check_link(url)
+        with self.lock:
+            if name in self.fetches:
+                raise Refused("이미 영상을 받고 있습니다.")
+            if (lesson / self.video).exists():
+                raise Refused("강의 영상은 이미 있습니다.")
+            if self.run_state(name)[0] or name in self.queue:
+                raise Refused("실행 중이거나 대기 중인 차시의 입력은 바꿀 수 없습니다.")
+            link = {"url": youtube.page(vid), "run": bool(autorun), "state": "fetching",
+                    "title": None, "channel": None, "length": None, "error": None}
+            self.save_link(lesson, link)
+            self.fetches[name] = {"link": link, "waiting": True, "got": 0, "total": None, "stop": threading.Event()}
+        threading.Thread(target=self._fetch, args=(name, vid), daemon=True).start()
+
+    def _fetch(self, name, vid):
+        lesson, mine = self.lessons / name, self.fetches[name]
+        link, stop, folder = mine["link"], mine["stop"], lesson / "work" / "web" / "fetch"
+
+        def report(got=None, total=None, **about):
+            if got is not None:
+                mine["got"] = got
+            if total is not None:
+                mine["total"] = total
+            if about:
+                link.update(about)
+                self.save_link(lesson, link)
+
+        try:
+            while not self.fetch_turn.acquire(timeout=0.5):
+                if stop.is_set():
+                    raise youtube.Stopped
+            try:
+                mine["waiting"] = False
+                path = youtube.download(vid, folder, report, stop.is_set)
+            finally:
+                self.fetch_turn.release()
+            why = check_upload("video", path)
+            if why:
+                raise youtube.Failed(why)
+            with self.lock:
+                if stop.is_set():
+                    raise youtube.Stopped
+                os.replace(path, lesson / self.video)
+            link.update(state="done", error=None)
+        except youtube.Stopped:
+            link.update(state="stopped", error="영상 받기를 그만뒀습니다.")
+        except youtube.Failed as e:
+            link.update(state="failed", error=str(e))
+        except Exception as e:   # noqa: BLE001  (까닭을 화면에 보여 준다)
+            traceback.print_exc()
+            link.update(state="failed", error=f"영상을 받지 못했습니다: {e}")
+        try:
+            if link["state"] != "failed":   # 실패했을 때는 다시 받을 때 이어서 받게 남겨 둔다
+                shutil.rmtree(folder, ignore_errors=True)
+            self.save_link(lesson, link)
+        except OSError:
+            traceback.print_exc()
+        with self.lock:
+            self.fetches.pop(name, None)
+            self.plans.pop(name, None)
+        if link["state"] == "done" and link["run"]:
+            try:
+                self.enqueue(name)
+            except Refused:
+                pass   # 시작하지 못한 이유는 차시 화면에 나온다
+
+    @staticmethod
+    def save_link(lesson, link):
+        web = lesson / "work" / "web"
+        web.mkdir(parents=True, exist_ok=True)
+        tmp = web / "link.json.tmp"
+        tmp.write_text(json.dumps(link, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        for again in range(5):   # 읽는 순간과 겹치면 바꿔 넣지 못한다 (read_json 참고)
+            try:
+                return os.replace(tmp, web / "link.json")
+            except PermissionError:
+                if again == 4:
+                    raise
+                time.sleep(0.03)
+
+    def link(self, name, lesson):
+        """유튜브 링크로 받는 차시면 그 상태, 아니면 None."""
+        going = self.fetches.get(name)
+        data = dict(going["link"]) if going else read_json(lesson / "work" / "web" / "link.json")
+        if not data:
+            return None
+        if not going and data.get("state") == "fetching":
+            data.update(state="failed", error="영상을 받다가 멈췄습니다.")
+        data.update(waiting=bool(going and going["waiting"]), got=going["got"] if going else None, total=going["total"] if going else None)
+        return data
 
     def missing_inputs(self, lesson):
         """실행하려면 더 올려야 하는 입력의 이름. 강의자료가 없으면 영상 화면에서 만들므로 영상만 있으면 된다."""
@@ -317,7 +431,7 @@ class Jobs:
         """사람이 확인하거나 고친 영역과 펜 색을 적는다. 값이 바뀌었으면 다음 실행에서 그 값을 쓰는 단계들을 다시 한다."""
         lesson = self.dir(name)
         if self.run_state(name)[0] or name in self.queue:
-            raise Refused("실행 중이거나 대기 중에는 고칠 수 없습니다. 멈춘 뒤에 고칩니다.")
+            raise Refused("실행 중이거나 대기 중에는 고칠 수 없습니다.")
         data = self.view_json(lesson)
         if data is None:
             raise Refused("아직 영역을 찾지 않았거나 view.json을 읽을 수 없습니다.")
@@ -373,12 +487,12 @@ class Jobs:
             self.plans.pop(name, None)
             missing = self.missing_inputs(lesson)
             if missing:
-                raise Refused("입력 파일을 먼저 올려야 합니다: " + ", ".join(missing))
+                raise Refused("먼저 올려 주세요: " + ", ".join(missing))
             _, problems, todo = self.plan(name, lesson)
             if not todo:
-                raise Refused("실행할 단계가 없습니다. 모든 결과가 이미 있습니다.")
+                raise Refused("이미 모두 끝났습니다.")
             if problems:
-                raise Refused("시작하기 전에 고쳐야 할 것이 있습니다.", problems=problems)
+                raise Refused("고쳐야 할 것이 있습니다.", problems=problems)
             web = lesson / "work" / "web"
             web.mkdir(parents=True, exist_ok=True)
             (web / "queued").write_text(now(), encoding="utf-8")
@@ -387,6 +501,9 @@ class Jobs:
     def stop(self, name):
         lesson = self.dir(name)
         with self.lock:
+            if name in self.fetches:
+                self.fetches[name]["stop"].set()   # 받는 쪽이 보고 그만둔다
+                return
             if name in self.queue:   # 아직 시작하지 않았으면 줄에서만 뺀다
                 self.queue.remove(name)
                 (lesson / "work" / "web" / "queued").unlink(missing_ok=True)
@@ -507,7 +624,7 @@ class Jobs:
                 if row["state"] == "pending" and s.get("state") in ("failed", "stopped", "running"):
                     failed = s["state"] == "failed"
                     step.update(state="failed" if failed else "stopped",
-                                reason=(s.get("reason") or "실패") if failed else "중간에 멈춤. 다시 실행하면 이 단계부터 한다")
+                                reason=(s.get("reason") or "실패") if failed else "중간에 멈춤")
                 if step["state"] in ("done", "failed"):
                     step["seconds"] = s.get("seconds")
             step["log"] = self.step_log(lesson, row["name"]) is not None
@@ -519,28 +636,39 @@ class Jobs:
         current, failed, halted = by_state("running"), by_state("failed"), by_state("stopped")
         counted = [s for s in steps if s["state"] not in ("off", "skipped")]
         done = sum(1 for s in counted if s["state"] == "done")
+        link = self.link(name, lesson)
         crashed = bool(last_job and last_job.get("state") == "failed" and last_job.get("returncode") not in (0, 2))
 
         if active:
             state = "running"
-            message = "" if current else ("시작하는 중입니다 (실행 전 점검)." if not fresh else "다음 단계로 넘어가는 중입니다.")
+            message = "" if current else ("시작하는 중" if not fresh else "다음 단계로 넘어가는 중")
         elif position:
             state = "queued"
-            message = "앞의 작업이 끝나면 시작합니다." + (f" 대기 줄의 {position}번째입니다." if position > 1 else "")
+            message = f"{position}번째로 대기"
+        elif link and link["state"] == "fetching":
+            state = "fetching"
+            if link["waiting"]:
+                message = "앞의 영상을 받는 중"
+            elif not link["got"]:
+                message = "유튜브에 연결하는 중"
+            else:
+                part = f" {min(99, link['got'] * 100 // link['total'])}%" if link["total"] else ""
+                message = f"유튜브에서 받는 중{part}"
         elif not todo:   # 입력보다 먼저 본다. 결과만 옮겨 온 차시(pack.py)에는 강의 영상이 없다
-            state, message = "done", "모든 단계가 끝났습니다."
+            state, message = "done", ""
         elif missing:
-            state, message = "need_input", "입력 파일을 올려야 합니다: " + ", ".join(missing)
+            state, message = "need_input", (link or {}).get("error") or "필요한 입력: " + ", ".join(missing)
+            problems = [p for p in problems if "입력이 없음" not in p]   # 위의 말과 같은 내용이다
         elif problems:
-            state, message = "blocked", "시작하기 전에 고쳐야 할 것이 있습니다."
+            state, message = "blocked", ""
         elif failed:
             state, message = "failed", f"{failed['name']} 단계에서 멈췄습니다: {failed['reason']}"
         elif crashed:
-            state, message = "failed", f"실행이 종료 코드 {last_job.get('returncode')}로 끝났습니다. 전체 실행 로그를 확인하세요."
+            state, message = "failed", f"실행이 실패했습니다 (종료 코드 {last_job.get('returncode')})."
         elif halted or (last_job and last_job.get("state") in ("stopped", "running")):
-            state, message = "stopped", "멈춘 단계부터 이어서 실행할 수 있습니다."
+            state, message = "stopped", ""
         else:
-            state, message = "ready", "남은 단계부터 실행할 수 있습니다." if done else "실행할 준비가 됐습니다."
+            state, message = "ready", ""
 
         out = {"name": name, "state": state, "message": message, "done": done, "total": len(counted),
                "bar": [s["state"] for s in steps],
@@ -581,8 +709,8 @@ class Jobs:
         elif (active or state == "failed") and (lesson / "work" / "web" / "run.log").is_file():
             log = {"which": "run", "title": "전체 실행 로그", "text": tail(lesson / "work" / "web" / "run.log", 14 if active else 40)}
 
-        out.update(steps=steps, problems=[] if active else problems, missing=missing, inputs=inputs, outputs=outputs,
-                   run=run, log=log, editable=not active and not position, screen=self.screen(lesson, steps),
+        out.update(steps=steps, problems=[] if active or state == "fetching" else problems, missing=missing, inputs=inputs, outputs=outputs,
+                   run=run, log=log, editable=not active and not position and state != "fetching", link=link, screen=self.screen(lesson, steps),
                    from_video=self.run_all.from_video(lesson),
                    has_run_log=(lesson / "work" / "web" / "run.log").is_file())
         return out

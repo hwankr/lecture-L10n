@@ -125,8 +125,8 @@ section.card > h2 { margin-bottom: 10px; }
   background: var(--fill); color: var(--text-2); white-space: nowrap; vertical-align: middle;
 }
 .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.85; }
-.badge.running, .badge.queued { background: var(--accent-soft); color: var(--accent-ink); }
-.badge.running::before { animation: pulse 1.2s ease-in-out infinite; }
+.badge.running, .badge.queued, .badge.fetching { background: var(--accent-soft); color: var(--accent-ink); }
+.badge.running::before, .badge.fetching::before { animation: pulse 1.2s ease-in-out infinite; }
 .badge.done { background: var(--ok-soft); color: var(--ok); }
 .badge.failed, .badge.error { background: var(--err-soft); color: var(--err); }
 .badge.stopped, .badge.blocked, .badge.need_input { background: var(--warn-soft); color: var(--warn); }
@@ -145,7 +145,7 @@ h1 .badge { font-size: 13.5px; height: 28px; }
 @keyframes sweep { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @keyframes pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) {
-  .meter.running i, .badge.running::before, .spin { animation: none; }
+  .meter.running i, .badge.running::before, .badge.fetching::before, .spin { animation: none; }
   .meter i { transition: none; }
   .btn, .top nav a, .rows a { transition: none; }
 }
@@ -365,6 +365,15 @@ pre.log {
 .form input[type=file]::file-selector-button { background: var(--bg); box-shadow: 0 1px 2px rgba(25, 31, 40, 0.08); }
 .form label.check { font-weight: 500; display: flex; gap: 10px; align-items: center; color: var(--text-2); }
 .form input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.form .source { border: 0; margin: 0 0 26px; padding: 0; min-width: 0; }
+.form .source legend { padding: 0; font-weight: 600; font-size: 14.5px; }
+.form .source small { display: block; color: var(--muted); font-size: 13.5px; margin-top: 8px; }
+.form .pick { display: inline-flex; gap: 2px; margin-top: 8px; padding: 3px; border-radius: 12px; background: var(--fill); }
+.form .pick label { position: relative; margin: 0; }
+.form .pick input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.form .pick span { display: block; padding: 0 14px; border-radius: 9px; font-size: 13.5px; line-height: 32px; color: var(--muted); }
+.form .pick input:checked + span { background: var(--bg); color: var(--text); box-shadow: 0 1px 3px rgba(25, 31, 40, 0.1); }
+.form .pick input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
 .form .up { margin-bottom: 16px; font-size: 14px; }
 .form .up div { display: flex; justify-content: space-between; color: var(--text-2); }
 .form button[type=submit] { width: 100%; height: 54px; font-size: 16px; border-radius: 14px; margin-top: 4px; }

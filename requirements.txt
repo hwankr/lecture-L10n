@@ -8,3 +8,5 @@ soundfile
 lxml
 flask
 cheroot
+yt-dlp
+yt-dlp-ejs
