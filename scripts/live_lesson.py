@@ -351,6 +351,7 @@ class Lesson:
             raise SystemExit(f"이미 다른 결과가 있는 폴더입니다: {', '.join(made)}\n새 차시 폴더에 slides_ko.pptx를 넣고 시작하세요. (있던 결과를 이어서 만들려면 run_all.py)")
         if subprocess.run([sys.executable, str(HERE / "run_all.py"), "--to", "slides"]).returncode != 0:
             raise SystemExit("강의자료를 준비하지 못했습니다.")
+        self.spot, self.place = burn_subs.load(), run_all.place_mark(Path("."))   # 자막 위치 (captions.json). 수업 중에 바꿔도 이대로 끝까지 간다
         shutil.rmtree(WORK, ignore_errors=True)
         for d in (WORK / "pieces", WORK / "pages", WORK / "ink", WORK / "subs", "pages", "work/lines", "subs", "out"):
             Path(d).mkdir(parents=True, exist_ok=True)
@@ -572,7 +573,7 @@ class Lesson:
         return (self.all_units or self.heard_to >= t) and all(u["id"] in self.got for u in self.units if u["start"] < t)
 
     def burn(self):
-        """옮겨 그린 영상 조각에 자막을 입힌다 (burn_subs.py와 같은 모양)."""
+        """옮겨 그린 영상 조각에 자막을 입힌다 (burn_subs.py와 같은 모양과 위치)."""
         while True:
             self.wait(lambda: len(self.parts) > len(self.burned) or self.drawn)
             if len(self.burned) == len(self.parts): break
@@ -580,8 +581,8 @@ class Lesson:
             self.wait(lambda: self.subs_ready(end))
             ass, out = (f"{WORK.as_posix()}/subs/{Path(path).stem}{kind}" for kind in (".ass", ".mp4"))
             cues = [(a, b, "\n".join(lines)) for a, b, lines in ts.make_cues(list(self.units))]
-            burn_subs.write_ass(cues, ass, *burn_subs.video_size(path), "Arial", burn_subs.SIZE, burn_subs.MARGIN, start, end)
-            finish(ffmpeg("-i", path, "-vf", f"ass={ass}", "-c:v", "libx264", "-preset", "veryfast", "-crf", 20, out), out)
+            _, look = burn_subs.write_ass(cues, ass, *burn_subs.video_size(path), "Arial", burn_subs.SIZE, *self.spot.values(), start, end)
+            finish(ffmpeg("-i", path, "-vf", look, "-c:v", "libx264", "-preset", "veryfast", "-crf", 20, out), out)
             self.tell(burned=self.burned + [out])
         self.mark("자막 입히기")
 
@@ -688,6 +689,7 @@ class Lesson:
                                "usage": {"input_tokens": self.translator.input_tokens, "output_tokens": self.translator.output_tokens, "seconds": 0.0}})
         ts.write_srt(ts.make_cues(self.units), "subs/en.srt")
         write("dub/say.json", {k: self.say[k] for k in sorted(self.say, key=int)})
+        run_all.remember_place(Path("."), "ink_subs", self.place)
         spec = run_all.load_json(Path("screen_spec.json")) or {}
         logs = {f"page_{no:02d}": run_all.load_json(Path(f"work/spec/page_{no:02d}.json")) or {"error": ""} for no in sorted(self.pages)}
         Path("work/spec").mkdir(parents=True, exist_ok=True)

@@ -394,11 +394,12 @@ class Jobs:
                 self.lengths[key] = None
         return self.lengths[key]
 
-    def frame(self, name, t):
-        """영상의 한 장면 (JPEG). 영역과 펜 색을 고칠 때 보여 준다."""
+    def frame(self, name, t, made=False):
+        """영상의 한 장면 (JPEG). 영역과 펜 색, 자막 위치를 고칠 때 보여 준다. made: 강의 영상 대신 자막을 입히기 전의 영문 화면 영상에서"""
         lesson = self.dir(name)
+        video = lesson / ("out/out_en_ink.mp4" if made else self.video)
         try:
-            got = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, t):.2f}", "-i", str(lesson / self.video), "-frames:v", "1",
+            got = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, t):.2f}", "-i", str(video), "-frames:v", "1",
                                   "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "2", "-"], capture_output=True, timeout=30, **NO_WINDOW)
         except (OSError, subprocess.TimeoutExpired):
             got = None
@@ -464,6 +465,41 @@ class Jobs:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         os.replace(tmp, lesson / "view.json")
         self.plans.pop(name, None)
+
+    # ---------- 자막 위치 (captions.json) ----------
+
+    def captions(self, lesson, steps, active):
+        """자막 위치와, 화면에서 미리 보는 데 필요한 것. 강의 영상이 없는 차시(결과만 옮겨 온 것 등)면 None."""
+        if not has_file(lesson / self.video):
+            return None
+        burn, state = self.run_all.burn_subs, {s["name"]: s["state"] for s in steps}
+        spot = burn.DEFAULT if burn.problem(lesson / burn.FILE) else burn.load(lesson)   # 파일이 없거나 틀렸으면 화면 아래
+        try:
+            made = int((lesson / "out/out_en_ink.mp4").stat().st_mtime) if state.get("move") == "done" else 0
+        except OSError:
+            made = 0
+        return dict(spot, editable=not active or state.get("ink_subs") == "pending",      # 도는 중에도 자막을 입히기 전이면 바꿀 수 있다
+                    made=made, length=self.length(lesson),
+                    size=burn.SIZE, usual=burn.MARGIN, gap=burn.BAND_GAP, most=burn.MOST)
+
+    def save_captions(self, name, new):
+        """자막 위치를 적는다. 바뀌었으면 다음 실행에서 자막 입히기부터 다시 한다. 돌려주는 값: 바뀌었는지"""
+        lesson, burn = self.dir(name), self.run_all.burn_subs
+        now_ = self.view(name)["captions"]
+        if now_ is None:
+            raise Refused("강의 영상이 없습니다.")
+        if not now_["editable"]:
+            raise Refused("자막을 입히기 시작한 뒤에는 실행이 끝나야 바꿀 수 있습니다.")
+        before, tmp = self.run_all.place_mark(lesson), lesson / (burn.FILE + ".tmp")
+        try:
+            tmp.write_text(json.dumps({"place": new.get("place"), "margin": new.get("margin")}) + "\n", encoding="utf-8")
+            if burn.problem(tmp):
+                raise Refused("자막 위치의 값이 맞지 않습니다.", 400)
+            os.replace(tmp, lesson / burn.FILE)
+        finally:
+            tmp.unlink(missing_ok=True)
+        self.plans.pop(name, None)
+        return self.run_all.place_mark(lesson) != before
 
     # ---------- 실행 ----------
 
@@ -711,6 +747,7 @@ class Jobs:
 
         out.update(steps=steps, problems=[] if active or state == "fetching" else problems, missing=missing, inputs=inputs, outputs=outputs,
                    run=run, log=log, editable=not active and not position and state != "fetching", link=link, screen=self.screen(lesson, steps),
+                   captions=self.captions(lesson, steps, active),
                    from_video=self.run_all.from_video(lesson),
                    has_run_log=(lesson / "work" / "web" / "run.log").is_file())
         return out

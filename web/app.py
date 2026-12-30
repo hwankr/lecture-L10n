@@ -13,6 +13,7 @@
       강의자료는 없어도 된다. 그러면 영상 화면을 읽어 강의자료까지 만든다.
       영상 파일 대신 유튜브 링크를 넣으면 서버가 영상을 받아 온다. 본인이 올렸거나 허락받은 영상에만 쓴다 (youtube.py).
     - 화면 영역과 펜 색: 영상에서 찾은 슬라이드 영역, 교수 화면에 가린 곳, 펜 색을 그림 위에 보여 주고 고칠 수 있게 한다 (view.json).
+    - 자막 위치: 영상의 한 장면 위에서 자막을 놓을 곳을 고른다 (captions.json).
     - 실행: python scripts\\run_all.py --lesson <폴더> 를 따로 도는 프로세스로 띄운다 (runner.py). 한 번에 한 차시만 돌고 나머지는 줄을 선다.
     - 진행 상태: run_all.py가 적는 work\\run_all\\status.json과 단계별 로그를 읽어 보여 준다.
     - 결과: 영문 강의자료와 합본 영상을 화면에서 보고 내려받는다. 단계마다 만든 중간 결과도 펼쳐 볼 수 있다.
@@ -29,7 +30,8 @@
     POST /api/lessons/<이름>/run               실행 (대기 줄에 넣기). 멈췄거나 실패한 차시는 그 단계부터 이어서 한다
     POST /api/lessons/<이름>/stop              멈추기 (대기 중이면 줄에서 빼기, 영상을 받는 중이면 그만두기)
     POST /api/lessons/<이름>/screen            화면 영역과 펜 색 저장 {"slide": [x, y, 너비, 높이], "cover": [[...], ...], "pens": [{"color": [R, G, B]}, ...]}
-    GET  /api/lessons/<이름>/frame?t=<초>      영상의 한 장면 (영역과 펜 색을 고칠 때)
+    POST /api/lessons/<이름>/captions          자막 위치 저장 {"place": "bottom" | "top" | "outside", "margin": 띄우는 거리, "run": 바뀌었으면 바로 다시 만들지}
+    GET  /api/lessons/<이름>/frame?t=<초>      영상의 한 장면 (영역과 펜 색을 고칠 때). &made=1이면 자막을 입히기 전의 영문 화면 영상에서 (자막 위치를 고를 때)
     GET  /api/lessons/<이름>/logs/<단계|run>    단계별 로그, 전체 실행 로그
     GET  /api/lessons/<이름>/steps/<단계>       그 단계가 만든 결과 파일 목록 (끝난 단계만)
     GET  /api/lessons/<이름>/files/<경로>       결과 파일 (?download=1 이면 내려받기)
@@ -59,7 +61,7 @@ STALL = 60          # 이만큼(초) 주고받는 것이 없으면 연결을 끊
 
 def for_viewer(view):
     """보기만 하는 사람에게는 로그와 실행 전 점검 내용(서버의 폴더 경로가 들어 있다)을 빼고 준다."""
-    view.update(problems=[], log=None, has_run_log=False, editable=False, screen=None, link=None)
+    view.update(problems=[], log=None, has_run_log=False, editable=False, screen=None, captions=None, link=None)
     for step in view["steps"]:
         step["log"] = False
     return view
@@ -182,9 +184,17 @@ def create_app(jobs, login=None, demo=False):
         jobs.save_screen(name, data if isinstance(data, dict) else {})
         return jsonify(jobs.view(name))
 
+    @app.post("/api/lessons/<name>/captions")
+    def captions(name):
+        data = request.get_json(silent=True)
+        data = data if isinstance(data, dict) else {}
+        if jobs.save_captions(name, data) and data.get("run"):
+            jobs.enqueue(name)
+        return jsonify(jobs.view(name))
+
     @app.get("/api/lessons/<name>/frame")
     def frame(name):
-        return Response(jobs.frame(name, request.args.get("t", 0.0, type=float)), content_type="image/jpeg")
+        return Response(jobs.frame(name, request.args.get("t", 0.0, type=float), "made" in request.args), content_type="image/jpeg")
 
     @app.get("/api/lessons/<name>/logs/<which>")
     def log(name, which):

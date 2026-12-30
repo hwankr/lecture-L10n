@@ -22,6 +22,7 @@
     (예전처럼 손으로 준비한 ko\\ 폴더와 screen_spec.json이 있으면 그것을 쓴다)
   view.json            슬라이드가 화면의 어디에 있고 무슨 색 펜을 쓰는지. view 단계가 영상을 보고 만든다.
                        틀렸으면 고친 뒤 다시 실행한다. 영향을 받는 단계만 다시 한다
+  captions.json        자막 위치 (burn_subs.py). 없으면 화면 아래. 바꾸고 다시 실행하면 자막 입히기부터 다시 한다
 
 끝나면 생기는 것:
     slides_en.pptx              영문 강의자료
@@ -59,11 +60,13 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import burn_subs   # noqa: E402  (자막 위치)
 
 DELAY = "4"      # move_ink: 학생 화면을 늦춰 내보내는 시간(초). 4차 미팅에서 정한 값
 BG = "0.15"      # dub: 원래 강의 소리를 깔아 두는 크기. 4차 미팅에서 쓴 값
 PPTX = "slides_ko.pptx"
 VIEW_CHANGED = "슬라이드 영역이나 펜 색이 바뀜"
+PLACE_CHANGED = "자막 위치가 바뀜"
 EXTRA = ("screen", "subs", "dub_video")   # 필기를 옮기지 않은 예전 형태의 영상을 만드는 단계. --extra를 주거나 이름을 골랐을 때만 한다
 
 
@@ -79,6 +82,7 @@ def steps_for(video, has_terms, extra=False, video_only=False):
     also: 함께 만드는 것. 결과가 바뀌었는지는 이것까지 보지만, 없어도 끝난 단계로 친다 (예전 차시에는 없는 것도 있다).
     optional: 이 입력이 없으면 단계를 하지 않는다. api: Claude API를 쓴다. keep: 결과가 있으면 --from/--force로도 다시 하지 않는다.
     view: 슬라이드 영역과 펜 색(view.json)에 따라 결과가 달라진다. 결과를 만든 뒤에 그 값이 바뀌었으면 다시 한다.
+    captions: 자막 위치(captions.json)에 따라 결과가 달라진다. 위와 같다.
     video_only: 강의자료 없이 영상만 있을 때의 단계 (from_video로 정한다)."""
     v = video
     view = dict(name="view", title="슬라이드 영역과 펜 색 찾기",
@@ -160,7 +164,7 @@ def steps_for(video, has_terms, extra=False, video_only=False):
              needs=[v, "pages_ko/", "prepared_en/", "ink/events.json", "align/"], makes=["out/out_en_ink.mp4"], tools=["ffmpeg"], view=True),
         dict(name="ink_subs", title="자막 입히기",
              script="burn_subs.py", args=["--subs", "subs/en.srt", "--video", "out/out_en_ink.mp4", "--out", "out/out_en_ink_subs.mp4"],
-             needs=["subs/en.srt", "out/out_en_ink.mp4"], makes=["out/out_en_ink_subs.mp4"], tools=["ffmpeg"]),
+             needs=["subs/en.srt", "out/out_en_ink.mp4"], makes=["out/out_en_ink_subs.mp4"], tools=["ffmpeg"], captions=True),
         dict(name="merge", title="영어 음성 입히기",
              script="merge_all.py", args=["--with-subs", "out/out_en_ink_subs.mp4"],
              needs=["out/out_en_ink_subs.mp4", "dub/report.csv"],
@@ -173,7 +177,7 @@ def steps_for(video, has_terms, extra=False, video_only=False):
                  needs=[v, "pages_ko/", "prepared_en/"], makes=["runs/rt_prepared/out.mp4"], tools=["ffmpeg"]),
             dict(name="subs", title="영문 화면 영상에 영어 자막 입히기 (필기는 원래 자리)",
                  script="burn_subs.py", args=["--subs", "subs/en.srt", "--video", "runs/rt_prepared/out.mp4", "--out", "out/out_en_subs.mp4"],
-                 needs=["subs/en.srt", "runs/rt_prepared/out.mp4"], makes=["out/out_en_subs.mp4"], tools=["ffmpeg"]),
+                 needs=["subs/en.srt", "runs/rt_prepared/out.mp4"], makes=["out/out_en_subs.mp4"], tools=["ffmpeg"], captions=True),
             dict(name="dub_video", title="영문 화면 영상에 영어 음성 입히기 (필기는 원래 자리)",
                  script="merge_all.py", args=["--with-subs", "out/out_en_subs.mp4", "--dub", "dub/en.m4a", "--dub-bg", "dub/en_bg.m4a", "--name", "out_en"],
                  needs=["out/out_en_subs.mp4", "dub/report.csv"], makes=["out/out_en_dub.mp4", "out/out_en_dub_bg.mp4"], tools=["ffmpeg"]),
@@ -222,6 +226,23 @@ def remember_view(lesson, names, missing_only=False, mark=None):
     marks.update({n: now_ for n in names if not (missing_only and n in marks)})
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(marks, indent=1), encoding="utf-8")
+
+
+PLACE_MARKS = "work/run_all/captions.json"     # 단계마다, 결과를 만들 때의 자막 위치. 적힌 것이 없으면 화면 아래다 (위치를 고를 수 있기 전에 만든 것)
+
+
+def place_mark(lesson=None):
+    """지금의 자막 위치. lesson을 빼면 정하지 않았을 때의 위치. (영상 밖에 놓을 때는 띄우는 거리를 쓰지 않는다)"""
+    path = lesson / burn_subs.FILE if lesson else None
+    spot = burn_subs.load(lesson) if path and path.is_file() and not burn_subs.problem(path) else burn_subs.DEFAULT
+    return json.dumps([spot["place"], None if spot["place"] == "outside" else float(spot["margin"])])
+
+
+def remember_place(lesson, name, mark):
+    """이 단계의 결과가 이 자막 위치(단계를 시작할 때의 값)로 만든 것이라고 적어 둔다."""
+    path = lesson / PLACE_MARKS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({**(load_json(path) or {}), name: mark}, indent=1), encoding="utf-8")
 
 
 def line_boxes(lesson, name):
@@ -324,6 +345,8 @@ def step_done(lesson, st, broken=()):
     name = st["name"]
     if st.get("view") and (load_json(lesson / VIEW_MARKS) or {}).get(name, view_mark(lesson)) != view_mark(lesson):
         return False, VIEW_CHANGED
+    if st.get("captions") and (load_json(lesson / PLACE_MARKS) or {}).get(name, place_mark()) != place_mark(lesson):
+        return False, PLACE_CHANGED
     if name == "lines":     # 페이지마다 줄 위치 파일이 있어야 한다
         miss = page_names(lesson / "pages", ".png") - page_names(lesson / "work/lines", ".json")
         if miss:
@@ -435,7 +458,7 @@ def plan(lesson, steps, args):
             if forced and not (st.get("keep") and done):
                 st.update(run=True, kind="forced", reason="--force" if args.force else f"--from {args.from_}")
             elif not done:
-                st.update(run=True, kind="view" if why == VIEW_CHANGED else "missing", reason=why)
+                st.update(run=True, kind="changed" if why in (VIEW_CHANGED, PLACE_CHANGED) else "missing", reason=why)
             else:
                 up = [b["name"] for b in todo if depends(st, b)]
                 if up and not st.get("keep"):
@@ -633,7 +656,7 @@ def run_todo(lesson, steps, todo, args, status):
                 cmd = command(st, args)
                 log_path = status.dir / f"{steps.index(st) + 1:02d}_{st['name']}.log"
                 rec.update(state="running", started=now(), log=str(log_path.relative_to(lesson)).replace("\\", "/"))
-                st["mark"] = view_mark(lesson)
+                st["mark"], st["place"] = view_mark(lesson), place_mark(lesson)
                 status.save()
                 print(f"\n[{count}/{len(todo)}] {st['name']}: {st['title']}\n    $ {show(cmd, lesson)}", flush=True)
                 running.append(st)
@@ -649,8 +672,9 @@ def run_todo(lesson, steps, todo, args, status):
             running.remove(st)
             rec = status.step(st["name"])
             if code == 0 and st.get("view"): remember_view(lesson, [st["name"]], mark=st["mark"])
+            if code == 0 and st.get("captions"): remember_place(lesson, st["name"], st["place"])
             done, why = step_done(lesson, st)
-            ok = code == 0 and done
+            ok = code == 0 and (done or why == PLACE_CHANGED)   # 도는 사이에 자막 위치를 바꿨으면 실패가 아니다. 다음 실행에서 다시 만든다
             rec.update(state="done" if ok else "failed", finished=now(), seconds=round(took, 1), returncode=code, new=new)
             if ok:
                 if new:
@@ -719,6 +743,7 @@ def main():
     if exists(lesson, "view.json"):
         from view import problem
         if problem(lesson / "view.json"): raise SystemExit(f"view.json을 읽을 수 없습니다: {problem(lesson / 'view.json')}. 고치거나, 지우고 다시 실행하면 새로 찾습니다.")
+    burn_subs.load(lesson)   # 틀린 파일이면 긴 단계를 돌리기 전에 멈춘다
     named = [args.from_, args.to] + list(args.only or [])
     steps = steps_for(args.video, (lesson / "terms_ko.txt").is_file(), args.extra or any(n in EXTRA for n in named), from_video(lesson))
     todo = plan(lesson, steps, args)

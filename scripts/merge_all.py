@@ -26,6 +26,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import run_all
+
 BURN = Path(__file__).parent / "burn_subs.py"
 MAX_DIFF = 1.0   # 필기 영상과 음성의 길이가 이보다(초) 다르면 같은 강의의 결과가 아니라고 본다
 
@@ -72,6 +74,8 @@ def main():
         if abs(duration_of(src) - length) > MAX_DIFF:
             raise SystemExit(f"길이가 다릅니다: {screen} {length:.1f}초, {src} {duration_of(src):.1f}초. 같은 강의의 전체 영상이어야 합니다.")
 
+    place = run_all.place_mark(Path("."))   # 입히는 사이에 captions.json이 바뀔 수 있으므로 먼저 읽어 둔다
+
     # 1) 자막 입히기. 화면을 다시 만드는 것은 이 단계뿐이다
     stem = args.name or Path(args.video).stem
     out_dir = Path(args.out_dir)
@@ -101,6 +105,8 @@ def main():
         cmd += ["-c:a", "copy"] if whole else ["-c:a", "aac", "-b:a", "160k"]   # 구간만 자를 때는 소리를 다시 만들어 화면과 맞춘다
         subprocess.run(cmd + [str(out)], check=True)
         print(f"결과: {out}")
+    if whole and not args.with_subs and with_subs == Path("out/out_en_ink_subs.mp4"):   # run_all.py가 자막 위치가 바뀌었는지 볼 때 쓴다
+        run_all.remember_place(Path("."), "ink_subs", place)
 
 
 if __name__ == "__main__":

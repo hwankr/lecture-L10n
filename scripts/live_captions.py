@@ -312,7 +312,7 @@ def write_ass(track, path, start, stop):
         screen[e["seg"]] = e["en"]
         lines = textwrap.wrap(" ".join(screen[i] for i in sorted(screen) if screen[i]), LINE_CHARS)[-LINES:]
         rows.append([e["t"] - start, "\\N".join(lines).replace("{", "(").replace("}", ")")])
-    text = ASS_HEAD.format(w=1280, h=720, font="Arial", size=26, margin=10).replace(",2,40,40,", ",1,190,40,")   # 왼쪽 맞춤. 글이 늘어날 때 줄이 흔들리지 않는다
+    text = ASS_HEAD.format(w=1280, h=720, font="Arial", size=26, align=2, margin=10).replace(",2,40,40,", ",1,190,40,")   # 왼쪽 맞춤. 글이 늘어날 때 줄이 흔들리지 않는다
     for i, (t, body) in enumerate(rows):
         nxt = rows[i + 1][0] if i + 1 < len(rows) else stop - start
         if body and nxt > t:

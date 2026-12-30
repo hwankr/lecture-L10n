@@ -23,7 +23,7 @@ import run_all   # noqa: E402
 from jobs import STEP_RESULTS, TERMS   # noqa: E402
 
 VIDEO = "lecture01.mp4"
-RECORDS = [run_all.PPTX, TERMS, "work/spec/skipped.json", "work/spec/lines.json", run_all.VIEW_MARKS, "work/run_all/status.json", "work/run_all/*.log",
+RECORDS = [run_all.PPTX, TERMS, "work/spec/skipped.json", "work/spec/lines.json", run_all.VIEW_MARKS, run_all.PLACE_MARKS, run_all.burn_subs.FILE, "work/run_all/status.json", "work/run_all/*.log",
            "work/web/job.json", "work/web/run.log"]
 PACKED = {".mp4", ".png", ".jpg", ".jpeg", ".pptx"}   # 이미 압축된 형식은 그대로 담는다
 

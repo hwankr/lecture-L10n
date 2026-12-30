@@ -410,11 +410,115 @@ function pickColor(ev, frame) {
   return [0, 1, 2].map((ch) => mid(top, ch));
 }
 
+// ---------- 자막 위치 ----------
+
+// 영상의 한 장면 위에 자막을 그대로 얹어 보여 주고, 끌거나 골라서 놓을 곳을 정한다. 길이는 모두 burn_subs.py처럼 세로 720 화면 기준이다.
+// 고치는 동안에는 local.cap에 고치던 값이 있다
+const PLACE = { bottom: "아래", top: "위", outside: "영상 밖" };
+const SAMPLE = "English captions appear here,\nup to two lines at a time.";   // 영어 자막이 아직 없을 때
+
+function parseSRT(text) {
+  const sec = (s) => s.trim().split(/[:,.]/).reduce((sum, v, i) => sum + v * [3600, 60, 1, 0.001][i], 0);
+  return text.replace(/\r/g, "").trim().split(/\n\s*\n/).map((block) => {
+    const rows = block.split("\n"), at = rows.findIndex((r) => r.includes("-->"));
+    if (at < 0) return null;
+    const [start, end] = rows[at].split("-->").map(sec);
+    return { start, end, mid: (start + end) / 2, text: rows.slice(at + 1).join("\n") };
+  }).filter((c) => c && c.text);
+}
+
+// 고치기를 연다. 두 줄짜리 자막이 나오는 장면에서 시작한다
+async function openCaptions(name, d, local) {
+  const c = d.captions, cap = { place: c.place, margin: c.margin, t: Math.round((c.length || 0) * 0.3), cues: [] };
+  if (d.steps.some((s) => s.name === "translate" && s.results)) {
+    try {
+      const res = await fetch(`/api/lessons/${name}/files/subs/en.srt`);
+      if (res.ok) cap.cues = parseSRT(await res.text());
+    } catch { /* 자막을 읽지 못하면 보기 글로 보여 준다 */ }
+  }
+  const two = cap.cues.find((q) => q.start >= cap.t && q.text.includes("\n"));
+  if (two) cap.t = Math.round(two.mid * 10) / 10;
+  local.cap = cap;
+}
+
+function captionAt({ cues, t }) {
+  let best = null;
+  for (const q of cues) if (!best || Math.abs(q.mid - t) < Math.abs(best.mid - t)) best = q;
+  return best ? best.text : SAMPLE;
+}
+
+function drawCaptions(name, d, local) {
+  const box = $("#captions"), c = d.captions;
+  box.hidden = !(admin && c);
+  if (box.hidden) return;
+  if (local.cap && !c.editable) local.cap = null;       // 고치는 사이에 자막을 입히기 시작했다
+  const e = local.cap;
+  setHTML($("#caphead"), `<h2>자막 위치</h2>${e ? "" : `<span>${PLACE[c.place]}</span>${
+    c.editable ? `<button class="btn small" data-act="cap-edit">바꾸기</button>` : ""}`}`);
+  $("#capedit").hidden = !e;
+  if (!e) return;
+  setHTML($("#captabs"), Object.entries(PLACE).map(([k, label]) =>
+    `<button type="button" data-act="cap-place" data-place="${k}" class="${k === e.place ? "on" : ""}" aria-pressed="${k === e.place}">${label}</button>`).join(""));
+  const shot = $("#capshot"), img = $("img", shot), cap = $("#cap"), src = `/api/lessons/${name}/frame?t=${e.t}${c.made ? `&made=${c.made}` : ""}`;
+  const seek = $("#capseek");
+  seek.hidden = !c.length;
+  if (img.getAttribute("src") !== src) {       // 막대는 장면이 바뀔 때만 맞춘다. 끄는 사이에 다시 읽어도 제자리로 돌아가지 않게
+    img.src = src;
+    $("input", seek).max = Math.max(0, Math.floor(c.length || 0) - 1);      // 맨 끝에는 화면이 없을 수 있다
+    $("input", seek).value = e.t;
+    setHTML($("output", seek), mmss(e.t));
+  }
+  shot.dataset.place = e.place;
+  for (const [k, v] of [["margin", e.margin], ["size", c.size], ["gap", c.gap]]) shot.style.setProperty(`--${k}`, v);
+  const text = captionAt(e);
+  if (cap.textContent !== text) cap.textContent = text;
+  cap.setAttribute("aria-valuenow", e.place === "top" ? 720 - e.margin : e.place === "bottom" ? e.margin : 0);
+  cap.setAttribute("aria-valuetext", PLACE[e.place]);
+  setHTML($("#capbtns"), `<button class="btn primary" data-act="cap-save" ${local.busy ? "disabled" : ""}>${d.state === "done" ? "저장하고 다시 만들기" : "저장"}</button>
+    <button class="btn" data-act="cap-cancel">취소</button>`);
+}
+
+// 자막 상자의 위쪽이 y, 높이가 h일 때의 위치. 가까운 쪽 끝에서 띄우고, 영상 아래로 끌어 내리면 영상 밖이다
+function placeAt(e, y, h, most) {
+  const lim = (v) => Math.round(Math.min(Math.max(v, 0), most)), mid = y + h / 2;
+  if (mid > 720) e.place = "outside";
+  else if (mid >= 360) Object.assign(e, { place: "bottom", margin: lim(720 - y - h) });
+  else Object.assign(e, { place: "top", margin: lim(y) });
+}
+
+function captionBox() {       // 지금 보이는 자막 상자의 위쪽과 높이, 720 화면의 1픽셀이 화면에서 몇 픽셀인지
+  const cap = $("#cap").getBoundingClientRect(), img = $("#capshot img").getBoundingClientRect(), k = img.height / 720;
+  return { y: (cap.top - img.top) / k, h: cap.height / k, k };
+}
+
+function dragCaption(ev, local, most, redraw) {
+  const { y, h, k } = captionBox(), from = ev.clientY;
+  if (!$("#capshot img").naturalWidth) return;       // 화면이 없으면 위치를 잴 수 없다
+  ev.preventDefault();
+  $("#cap").focus();
+  const move = (m) => { if (local.cap) { placeAt(local.cap, y + (m.clientY - from) / k, h, most); redraw(); } };
+  const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+}
+
+function nudgeCaption(ev, local, most, redraw) {
+  const step = { ArrowUp: -10, ArrowDown: 10 }[ev.key], e = local.cap;
+  if (!step || !e || !$("#capshot img").naturalWidth) return;
+  ev.preventDefault();
+  if (e.place === "outside") { if (step < 0) Object.assign(e, { place: "bottom", margin: 0 }); }
+  else if (e.place === "bottom" && step > 0 && e.margin === 0) e.place = "outside";
+  else if (e.margin >= most && (step < 0) === (e.place === "bottom")) e.place = step < 0 ? "top" : "bottom";      // 가운데를 넘어간다
+  else { const { y, h } = captionBox(); placeAt(e, Math.min(y + step, 720 - h), h, most); }
+  redraw();
+}
+
 // ---------- 차시 하나 ----------
 
 function showLesson(name) {
   const my = token;
-  const local = { version: null, confirmStop: false, busy: false, ups: {}, error: "", stick: true, data: null, screen: null };
+  const local = { version: null, confirmStop: false, busy: false, ups: {}, error: "", stick: true, data: null, screen: null, cap: null };
   foot.textContent = "";
   view.innerHTML = `
     <p class="crumb"><a href="#/">차시 목록</a> / ${esc(name)}</p>
@@ -433,7 +537,7 @@ function showLesson(name) {
     <section id="screen" class="card" hidden>
       <div id="screenhead"></div>
       <div id="shot"><img alt="강의 영상의 한 장면" draggable="false"><div id="marks"></div></div>
-      <label id="seek" hidden>다른 장면 <input type="range" min="0" step="1" value="0"><output></output></label>
+      <label id="seek" class="seek" hidden>다른 장면 <input type="range" min="0" step="1" value="0"><output></output></label>
       <div id="pens" class="chips"></div>
       <div id="covers" class="chips"></div>
       <div id="screenbtns" class="actions"></div>
@@ -442,6 +546,15 @@ function showLesson(name) {
       <section id="inputs" class="card" data-admin></section>
       <section id="outputs" class="card"></section>
     </div>
+    <section id="captions" class="card" hidden>
+      <div id="caphead"></div>
+      <div id="capedit" hidden>
+        <div id="captabs" class="tabs" role="group" aria-label="자막 위치"></div>
+        <div id="capshot"><img alt="영상의 한 장면" draggable="false"><div class="band"></div><div id="cap" tabindex="0" role="slider" aria-label="자막" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="720"></div></div>
+        <label id="capseek" class="seek" hidden>다른 장면 <input type="range" min="0" step="any" value="0"><output></output></label>
+        <div id="capbtns" class="actions"></div>
+      </div>
+    </section>
     <section class="card">
       <h2>단계</h2>
       <table class="steps">
@@ -476,6 +589,7 @@ function showLesson(name) {
     catch (e) { local.error = e.message; ok = false; }
     if (my !== token) return;
     if (ok && path === "screen") local.screen = null;
+    if (ok && path === "captions") local.cap = null;
     local.busy = false; local.confirmStop = false;
     tick();
   };
@@ -502,7 +616,10 @@ function showLesson(name) {
       const [x, y, w, h] = local.screen.slide;
       local.screen.cover.push([x + w * 0.75, y + h * 0.75, w * 0.25, h * 0.25].map(Math.round));
       draw();
-    }
+    } else if (what === "cap-edit") openCaptions(name, local.data, local).then(() => my === token && draw());
+    else if (what === "cap-place") { Object.assign(local.cap, { place: el.dataset.place, margin: local.data.captions.usual }); draw(); }
+    else if (what === "cap-cancel") { local.cap = null; draw(); }
+    else if (what === "cap-save") act("captions", { place: local.cap.place, margin: local.cap.margin, run: local.data.state === "done" });
   };
   $("#shot").addEventListener("pointerdown", (ev) => {
     if (!local.screen || !local.data) return;
@@ -516,6 +633,12 @@ function showLesson(name) {
   });
   $("#seek input").addEventListener("input", (ev) => setHTML($("#seek output"), mmss(ev.target.value)));
   $("#seek input").addEventListener("change", (ev) => { if (local.screen) { local.screen.t = Number(ev.target.value); draw(); } });
+  const capimg = $("#capshot img");
+  capimg.addEventListener("load", () => $("#capshot").style.setProperty("--ratio", capimg.naturalHeight / capimg.naturalWidth));
+  $("#cap").addEventListener("pointerdown", (ev) => local.cap && dragCaption(ev, local, local.data.captions.most, draw));
+  $("#cap").addEventListener("keydown", (ev) => nudgeCaption(ev, local, local.data.captions.most, draw));
+  $("#capseek input").addEventListener("input", (ev) => setHTML($("#capseek output"), mmss(ev.target.value)));
+  $("#capseek input").addEventListener("change", (ev) => { if (local.cap) { local.cap.t = Math.round(ev.target.value * 10) / 10; draw(); } });
   view.onchange = async (ev) => {
     const kind = ev.target.dataset && ev.target.dataset.kind;
     const file = ev.target.files && ev.target.files[0];
@@ -579,6 +702,7 @@ function drawLesson(name, d, local) {
     ${more.length ? `<details><summary>${more.length}개 더 보기</summary><ul>${more.map(li).join("")}</ul></details>` : ""}</div>` : "");
 
   drawScreen(name, d, local);
+  drawCaptions(name, d, local);
 
   // 입력. 유튜브 링크로 받는 차시는 영상 줄 아래에 제목과 링크를 보인다
   const from = d.link ? `<small>${d.link.title ? esc(d.link.title) + (d.link.channel ? ` (${esc(d.link.channel)})` : "") + (d.link.length ? `, ${clock(d.link.length)}` : "") + "<br>" : ""}
