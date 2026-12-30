@@ -108,6 +108,7 @@ class Page:
         s = cv2.resize(ref, SMALL, interpolation=cv2.INTER_AREA)
         self.gray_small = prep(s)
         self.own_small = cv2.dilate(view.pen_mask(s), np.ones((5, 5), np.uint8))
+        self.ground = view.Ground(s)
         self.pens = view.usable_pens(ref)
         self.skip = not self.pens          # 바탕이 펜과 같은 색이라(표지 등) 색으로 필기를 가려낼 수 없거나, 필기가 없는 영상
         hsv = cv2.cvtColor(ref, cv2.COLOR_BGR2HSV)
@@ -127,7 +128,7 @@ class Page:
 
     def similarity(self, small, small_ink):
         """필기를 뺀 부분으로 기준 화면과의 상관계수를 계산한다."""
-        keep = cv2.dilate(small_ink & cv2.bitwise_not(self.own_small), np.ones((3, 3), np.uint8)) == 0
+        keep = cv2.dilate(self.ground.ink(small_ink, small) & cv2.bitwise_not(self.own_small), np.ones((3, 3), np.uint8)) == 0
         if COVER is not None: keep &= ~COVER
         return view.likeness(prep(small)[keep], self.gray_small[keep])
 
@@ -139,7 +140,7 @@ class Page:
     def residue(self, small, small_ink):
         """필기를 빼고도 기준 화면과 다른 픽셀 수."""
         faint = view.mask_of(cv2.cvtColor(small, cv2.COLOR_BGR2HSV), view.PENS, "weak") if view.PENS else small_ink    # 가는 선은 줄이면 색이 옅어진다
-        colored = small_ink | faint
+        colored = self.ground.ink(small_ink | faint, small)
         return view.residue(prep(small), self.gray_small, colored & cv2.bitwise_not(self.own_small), colored)
 
 

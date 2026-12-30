@@ -210,6 +210,38 @@ def likeness(a, b):
     return float(((a * b).sum() + slack) / np.sqrt(((a * a).sum() + slack) * ((b * b).sum() + slack)))
 
 
+class Ground:
+    """페이지의 바탕색. 바탕이 펜과 비슷한 색인 곳(빨간 펜과 주황 표지 등)에서는 펜 색이라는 것만으로 필기라고 볼 수 없다.
+    그런 곳에서 글자가 사라지거나 나타난 것을 필기로 잘못 보고 넘기지 않게, 바탕보다 펜 색에 더 가까워진 픽셀만 필기로 남긴다.
+    바탕이 펜과 비슷한 색인 화면으로 넘어간 것도 필기가 아니다. 펜 색이 넓게 빈틈없이 칠해졌으면 바탕이 바뀐 것으로 본다."""
+
+    CLOSER = 15      # 색 거리가 이보다 많이 펜 쪽으로 움직여야 필기다
+    WIDE = 25        # 필기의 획은 이보다 가늘다 (SMALL 크기의 픽셀. 형광펜보다 넓다)
+    FILLED = 0.05    # 그보다 넓게 칠해진 곳이 화면의 이만큼 넘으면 바탕이다
+
+    def __init__(self, color):
+        """color: 이 페이지의 기준 화면 (SMALL 크기)"""
+        back = cv2.medianBlur(color, 31)      # 글자와 필기의 획보다 훨씬 넓게 보아 바탕색만 남긴다
+        self.like_pen = mask_of(cv2.cvtColor(back, cv2.COLOR_BGR2HSV), PENS, "weak") > 0
+        self.far = [self.distance(back, p) for p in PENS] if self.like_pen.any() else []
+
+    @staticmethod
+    def distance(img, pen):
+        return np.sqrt(((img.astype(np.float32) - np.float32(pen.bgr)) ** 2).sum(axis=2))
+
+    def ink(self, colored, now):
+        """펜 색인 픽셀(colored) 가운데 필기로 볼 것. now: 지금 화면 (SMALL 크기)"""
+        out = colored
+        if self.far:
+            closer = np.zeros(self.like_pen.shape, bool)
+            for pen, far in zip(PENS, self.far): closer |= self.distance(now, pen) + self.CLOSER < far
+            out = colored.copy(); out[self.like_pen & ~closer] = 0
+        if (out > 0).mean() > self.FILLED:
+            wide = cv2.morphologyEx(out, cv2.MORPH_OPEN, np.ones((self.WIDE, self.WIDE), np.uint8)) > 0
+            if wide.mean() > self.FILLED: out = out.copy(); out[cv2.dilate(wide.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0] = 0
+        return out
+
+
 def residue(now, ref, ink, colored):
     """필기(ink)와 그 둘레를 빼고도 서로 다른 픽셀 수. 상관계수로는 안 보이는 작은 차이(글머리표 한 줄이 더 나타난 것)를 찾는다.
     colored는 지금 펜 색인 픽셀 전부다. 슬라이드의 펜 색 글자 바로 옆에 그은 필기는 ink에서 빠져 있어서, 지금 펜 색인 곳도 다르다고 보지 않는다."""

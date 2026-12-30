@@ -77,6 +77,7 @@ class Page:
 
     def __init__(self, s, moving=None):
         self.gray, self.color, self.own, self.moving = s.gray, s.color, cv2.dilate(s.ink, np.ones((5, 5), np.uint8)), moving
+        self.ground = view.Ground(s.color)
 
     def drawn(self, s):
         """이 화면에서 필기로 볼 자리."""
@@ -84,13 +85,14 @@ class Page:
 
     def compare(self, s, moving=None):
         """(닮은 정도, 필기 밖에서 다른 픽셀 수). moving: 이 화면에서 움직이고 있어 비교하지 않을 곳"""
-        ink = self.drawn(s)
+        colored = self.ground.ink(s.ink, s.color)
+        ink = colored & cv2.bitwise_not(self.own)
         keep = cv2.dilate(ink, np.ones((3, 3), np.uint8)) == 0
         if bt.COVER is not None: keep &= ~bt.COVER
         for m in (self.moving, moving):
             if m is not None: keep &= ~m; ink = ink | m.astype(np.uint8) * 255
         if keep.sum() < 100: return 0.0, 1 << 30
-        return view.likeness(s.gray[keep], self.gray[keep]), view.residue(s.gray, self.gray, ink, s.ink)
+        return view.likeness(s.gray[keep], self.gray[keep]), view.residue(s.gray, self.gray, ink, colored)
 
 
 def burst(page, before, s):

@@ -487,7 +487,7 @@ class Lesson:
                 if not ok: break
                 sec = max(next_sec, int(start + rel)); next_sec = sec + 1
                 crop = frame[y:y + h, x:x + w]
-                row, small = build_timeline.look(sec, crop, grays)
+                row, small = build_timeline.look(sec, crop, grays, self.slide_colors)
                 self.rows.append(row); self.crops[sec] = cv2.imencode(".jpg", small)[1]
                 recent[sec] = crop.copy()
             cap.release()

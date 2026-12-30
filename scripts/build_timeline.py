@@ -26,6 +26,8 @@ COVER = view.cover_mask(small=True)   # 교수 얼굴 화면 등에 가린 곳�
 # 이 점수보다 낮거나 2등과 차이가 작으면 "검수 필요"로 표시
 MIN_SCORE = 0.60
 MIN_MARGIN = 0.15
+# 1등과 점수 차이가 이보다 작은 슬라이드끼리는 (제목만 있고 없는 표지 등) 서로 다른 픽셀 수로 가른다
+ALIKE = 0.05
 # 이보다 짧은 구간(초)은 전환 중 화면으로 보고 앞 구간에 합친다
 MIN_SEGMENT = 2
 # 영상을 이만큼(초)씩 나눠 동시에 읽는다
@@ -86,20 +88,38 @@ def fmt(sec):
     return f"{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
 
 
-def look(sec, crop, slide_grays):
+_grounds = {}      # 슬라이드 순번 → (바탕색, 원래 있던 펜 색). 거의 같은 슬라이드가 있을 때만 만든다
+
+
+def closest(small, scores, slide_grays, slide_colors):
+    """점수가 가장 높은 슬라이드. 거의 같은 점수의 슬라이드가 또 있으면, 필기를 빼고 다른 픽셀이 훨씬 적은 것."""
+    best = int(np.argmax(scores))
+    near = [int(k) for k in np.flatnonzero(scores > scores[best] - ALIKE)]
+    if len(near) == 1: return best
+    now, colored, off = prep(small), view.pen_mask(small), {}
+    for k in near:
+        if k not in _grounds:
+            _grounds[k] = view.Ground(slide_colors[k]), cv2.dilate(view.pen_mask(slide_colors[k]), np.ones((5, 5), np.uint8))
+        ground, own = _grounds[k]
+        ink = ground.ink(colored, small)
+        off[k] = view.residue(now, slide_grays[k], ink & cv2.bitwise_not(own), ink)
+    least = min(near, key=lambda k: (off[k], -scores[k]))
+    return least if off[best] > view.NEW_PX and off[least] < 0.5 * off[best] else best
+
+
+def look(sec, crop, slide_grays, slide_colors):
     """슬라이드 부분을 자른 화면 한 장이 몇 번째 슬라이드인지 본다: ((초, 슬라이드 순번, 점수, 2등과 차이, 필기량), 줄인 화면)"""
     small = cv2.resize(crop, SMALL, interpolation=cv2.INTER_AREA)
     scores, ink = match(small, slide_grays)
-    order = np.argsort(scores)[::-1]
-    best = int(order[0])
-    margin = float(scores[best] - scores[order[1]]) if len(order) > 1 else 1.0
+    best = closest(small, scores, slide_grays, slide_colors)
+    margin = float(scores[best] - np.delete(scores, best).max()) if len(scores) > 1 else 1.0
     return (sec, best, float(scores[best]), margin, ink), small
 
 
 def read_part(job):
     """영상 한 구간에서 1초마다 한 장씩 보고 어느 페이지인지 정한다.
     돌려주는 값: ([(초, 페이지, 점수, 2등과 차이, 필기량), ...], {초: 줄인 화면}, 마지막 프레임 시각)"""
-    video, slide_grays, start, end = job
+    video, slide_grays, slide_colors, start, end = job
     one_core()
     x, y, w, h = RECT
     rows, crops, next_sec, last_t = [], {}, start, 0.0
@@ -112,7 +132,7 @@ def read_part(job):
             break
         sec = max(next_sec, int(last_t))
         next_sec = sec + 1
-        row, small = look(sec, frame[y:y + h, x:x + w], slide_grays)
+        row, small = look(sec, frame[y:y + h, x:x + w], slide_grays, slide_colors)
         rows.append(row)
         crops[sec] = cv2.imencode(".jpg", small)[1]  # 메모리 절약을 위해 압축해 보관
     cap.release()
@@ -186,9 +206,9 @@ def main():
     rows = []  # 1초마다: (초, 페이지, 점수, 2등과 차이, 필기량)
     crops, last_t = {}, 0.0
     starts = list(range(0, max(1, int(length)), PART_SEC))
-    jobs = [(args.video, slide_grays, a, b) for a, b in zip(starts, starts[1:] + [None])]
+    jobs = [(args.video, slide_grays, slide_colors, a, b) for a, b in zip(starts, starts[1:] + [None])]
     with ProcessPoolExecutor(min(args.workers, len(jobs))) as pool:
-        for (_, _, start, _), (part, part_crops, part_last) in zip(jobs, pool.map(read_part, jobs)):
+        for (_, _, _, start, _), (part, part_crops, part_last) in zip(jobs, pool.map(read_part, jobs)):
             rows += part; crops.update(part_crops); last_t = max(last_t, part_last)
             if start % 300 == 0:
                 print(f"  {fmt(start)} 처리 중", flush=True)
