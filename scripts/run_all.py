@@ -23,6 +23,8 @@
   view.json            슬라이드가 화면의 어디에 있고 무슨 색 펜을 쓰는지. view 단계가 영상을 보고 만든다.
                        틀렸으면 고친 뒤 다시 실행한다. 영향을 받는 단계만 다시 한다
   captions.json        자막 위치 (burn_subs.py). 없으면 화면 아래. 바꾸고 다시 실행하면 자막 입히기부터 다시 한다
+  fixes.json           사람이 고친 필기의 자리와 자막 문장 (fixes.py). 웹의 "확인할 곳"에서 고치면 적힌다.
+                       바꾸고 다시 실행하면 그것을 쓰는 단계부터 다시 하고, 필기는 고친 곳이 있는 구간만 다시 그린다
 
 끝나면 생기는 것:
     slides_en.pptx              영문 강의자료
@@ -61,12 +63,15 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import burn_subs   # noqa: E402  (자막 위치)
+import fixes       # noqa: E402  (사람이 고친 필기와 자막)
 
 DELAY = "4"      # move_ink: 학생 화면을 늦춰 내보내는 시간(초). 4차 미팅에서 정한 값
 BG = "0.15"      # dub: 원래 강의 소리를 깔아 두는 크기. 4차 미팅에서 쓴 값
 PPTX = "slides_ko.pptx"
 VIEW_CHANGED = "슬라이드 영역이나 펜 색이 바뀜"
 PLACE_CHANGED = "자막 위치가 바뀜"
+FIX_CHANGED = "고친 필기나 자막이 바뀜"
+ASKED = "다시 만들기로 함"
 EXTRA = ("screen", "subs", "dub_video")   # 필기를 옮기지 않은 예전 형태의 영상을 만드는 단계. --extra를 주거나 이름을 골랐을 때만 한다
 
 
@@ -83,6 +88,7 @@ def steps_for(video, has_terms, extra=False, video_only=False):
     optional: 이 입력이 없으면 단계를 하지 않는다. api: Claude API를 쓴다. keep: 결과가 있으면 --from/--force로도 다시 하지 않는다.
     view: 슬라이드 영역과 펜 색(view.json)에 따라 결과가 달라진다. 결과를 만든 뒤에 그 값이 바뀌었으면 다시 한다.
     captions: 자막 위치(captions.json)에 따라 결과가 달라진다. 위와 같다.
+    fixed: 사람이 고친 것(fixes.json) 가운데 이 단계가 읽는 부분 ("ink" 또는 "subs"). 위와 같다.
     video_only: 강의자료 없이 영상만 있을 때의 단계 (from_video로 정한다)."""
     v = video
     view = dict(name="view", title="슬라이드 영역과 펜 색 찾기",
@@ -139,7 +145,7 @@ def steps_for(video, has_terms, extra=False, video_only=False):
              needs=[v], makes=["subs/ko.json", "subs/ko.srt"], tools=["ffmpeg"], modules=["faster_whisper"]),
         dict(name="translate", title="영어 자막 만들기",
              script="translate_subs.py", args=[],   # 화면 번역 사양과 페이지 시간표가 있으면 그 순간의 슬라이드 내용을 함께 보낸다
-             needs=["subs/ko.json"], after=["spec", "timeline"], makes=["subs/en.json", "subs/en.srt"], api=True, modules=["anthropic"]),
+             needs=["subs/ko.json"], after=["spec", "timeline"], makes=["subs/en.json", "subs/en.srt"], api=True, modules=["anthropic"], fixed="subs"),
         dict(name="say", title="읽을 문장 다듬기",
              script="speech_text.py", args=[],
              needs=["subs/en.json"], makes=["dub/say.json"], api=True, modules=["anthropic"]),
@@ -161,7 +167,7 @@ def steps_for(video, has_terms, extra=False, video_only=False):
              needs=["pages/", "work/lines/", "screen_spec.json", "align_spec.json"], after=["ink"], makes=["align/"], view=True),
         dict(name="move", title="필기 옮기기",
              script="move_ink.py", args=["--video", v, "--delay", DELAY],
-             needs=[v, "pages_ko/", "prepared_en/", "ink/events.json", "align/"], makes=["out/out_en_ink.mp4"], tools=["ffmpeg"], view=True),
+             needs=[v, "pages_ko/", "prepared_en/", "ink/events.json", "align/"], makes=["out/out_en_ink.mp4"], also=["out/ink_check.json"], tools=["ffmpeg"], view=True, fixed="ink"),
         dict(name="ink_subs", title="자막 입히기",
              script="burn_subs.py", args=["--subs", "subs/en.srt", "--video", "out/out_en_ink.mp4", "--out", "out/out_en_ink_subs.mp4"],
              needs=["subs/en.srt", "out/out_en_ink.mp4"], makes=["out/out_en_ink_subs.mp4"], tools=["ffmpeg"], captions=True),
@@ -238,11 +244,32 @@ def place_mark(lesson=None):
     return json.dumps([spot["place"], None if spot["place"] == "outside" else float(spot["margin"])])
 
 
-def remember_place(lesson, name, mark):
-    """이 단계의 결과가 이 자막 위치(단계를 시작할 때의 값)로 만든 것이라고 적어 둔다."""
-    path = lesson / PLACE_MARKS
+def remember(lesson, marks, name, mark):
+    """이 단계의 결과가 이 값(단계를 시작할 때의 값)으로 만든 것이라고 적어 둔다. marks: PLACE_MARKS, FIX_MARKS"""
+    path = lesson / marks
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({**(load_json(path) or {}), name: mark}, indent=1), encoding="utf-8")
+    path.write_text(json.dumps({**(load_json(path) or {}), name: mark}, indent=1, ensure_ascii=False), encoding="utf-8")
+
+
+def remember_place(lesson, name, mark):
+    remember(lesson, PLACE_MARKS, name, mark)
+
+
+FIX_MARKS = "work/run_all/fixes.json"     # 단계마다, 결과를 만들 때의 fixes.json 값. 적힌 것이 없으면 고친 것 없이 만든 것이다
+REDO = "work/run_all/redo.json"           # 결과가 있어도 다음 실행에서 다시 할 단계들. 끝나면 하나씩 지운다
+LIST_STEPS = ("ink", "align", "move")     # 확인할 곳 목록이 생기기 전에 만든 차시에서, 목록까지 만들려면 다시 할 단계
+
+
+def ask_again(lesson, names):
+    """이 단계들을 다음 실행에서 다시 하라고 적어 둔다."""
+    path = lesson / REDO
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(sorted({*(load_json(path) or []), *names})), encoding="utf-8")
+
+
+def asked_done(lesson, name):
+    left = load_json(lesson / REDO) or []
+    if name in left: (lesson / REDO).write_text(json.dumps([n for n in left if n != name]), encoding="utf-8")
 
 
 def line_boxes(lesson, name):
@@ -347,6 +374,10 @@ def step_done(lesson, st, broken=()):
         return False, VIEW_CHANGED
     if st.get("captions") and (load_json(lesson / PLACE_MARKS) or {}).get(name, place_mark()) != place_mark(lesson):
         return False, PLACE_CHANGED
+    if st.get("fixed") and (load_json(lesson / FIX_MARKS) or {}).get(name, "[]") != fixes.mark(lesson, st["fixed"]):
+        return False, FIX_CHANGED
+    if name in (load_json(lesson / REDO) or []):
+        return False, ASKED
     if name == "lines":     # 페이지마다 줄 위치 파일이 있어야 한다
         miss = page_names(lesson / "pages", ".png") - page_names(lesson / "work/lines", ".json")
         if miss:
@@ -458,7 +489,7 @@ def plan(lesson, steps, args):
             if forced and not (st.get("keep") and done):
                 st.update(run=True, kind="forced", reason="--force" if args.force else f"--from {args.from_}")
             elif not done:
-                st.update(run=True, kind="changed" if why in (VIEW_CHANGED, PLACE_CHANGED) else "missing", reason=why)
+                st.update(run=True, kind="changed" if why in (VIEW_CHANGED, PLACE_CHANGED, FIX_CHANGED, ASKED) else "missing", reason=why)
             else:
                 up = [b["name"] for b in todo if depends(st, b)]
                 if up and not st.get("keep"):
@@ -657,6 +688,7 @@ def run_todo(lesson, steps, todo, args, status):
                 log_path = status.dir / f"{steps.index(st) + 1:02d}_{st['name']}.log"
                 rec.update(state="running", started=now(), log=str(log_path.relative_to(lesson)).replace("\\", "/"))
                 st["mark"], st["place"] = view_mark(lesson), place_mark(lesson)
+                if st.get("fixed"): st["fix"] = fixes.mark(lesson, st["fixed"])
                 status.save()
                 print(f"\n[{count}/{len(todo)}] {st['name']}: {st['title']}\n    $ {show(cmd, lesson)}", flush=True)
                 running.append(st)
@@ -672,9 +704,11 @@ def run_todo(lesson, steps, todo, args, status):
             running.remove(st)
             rec = status.step(st["name"])
             if code == 0 and st.get("view"): remember_view(lesson, [st["name"]], mark=st["mark"])
-            if code == 0 and st.get("captions"): remember_place(lesson, st["name"], st["place"])
+            if code == 0 and st.get("captions"): remember(lesson, PLACE_MARKS, st["name"], st["place"])
+            if code == 0 and st.get("fixed"): remember(lesson, FIX_MARKS, st["name"], st["fix"])
+            if code == 0: asked_done(lesson, st["name"])
             done, why = step_done(lesson, st)
-            ok = code == 0 and (done or why == PLACE_CHANGED)   # 도는 사이에 자막 위치를 바꿨으면 실패가 아니다. 다음 실행에서 다시 만든다
+            ok = code == 0 and (done or why in (PLACE_CHANGED, FIX_CHANGED))   # 도는 사이에 자막 위치나 고친 것을 바꿨으면 실패가 아니다. 다음 실행에서 다시 만든다
             rec.update(state="done" if ok else "failed", finished=now(), seconds=round(took, 1), returncode=code, new=new)
             if ok:
                 if new:
@@ -743,7 +777,7 @@ def main():
     if exists(lesson, "view.json"):
         from view import problem
         if problem(lesson / "view.json"): raise SystemExit(f"view.json을 읽을 수 없습니다: {problem(lesson / 'view.json')}. 고치거나, 지우고 다시 실행하면 새로 찾습니다.")
-    burn_subs.load(lesson)   # 틀린 파일이면 긴 단계를 돌리기 전에 멈춘다
+    burn_subs.load(lesson); fixes.load(lesson)   # 틀린 파일이면 긴 단계를 돌리기 전에 멈춘다
     named = [args.from_, args.to] + list(args.only or [])
     steps = steps_for(args.video, (lesson / "terms_ko.txt").is_file(), args.extra or any(n in EXTRA for n in named), from_video(lesson))
     todo = plan(lesson, steps, args)

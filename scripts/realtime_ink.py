@@ -246,7 +246,7 @@ def main():
 
         # 2) 처음 뜬 페이지면 짝 목록을 요청한다 (응답은 뒤에서 기다린다)
         if pool is not None and no is not None and no not in jobs and no in inks and not cur.skip and names[no] in spec:
-            jobs[no] = Job(no, t, pool.submit(prepare, names[no], args, spec, client, inks[no].en.astype(np.uint8)))
+            jobs[no] = Job(no, t, pool.submit(prepare, names[no], args, spec, client, inks[no].en8.astype(np.uint8)))
             print(f"[{mmss(t)}] {no}페이지가 처음 뜸 → 짝 목록 요청", flush=True)
 
         # 3) 도착한 짝 목록을 반영한다

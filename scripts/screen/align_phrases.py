@@ -51,6 +51,7 @@ FIT_WARN = 0.5                 # 단어 폭이 글꼴로 잰 폭과 이 비율 �
 GAP_BONUS = 0.3                # 단어를 나눌 때 넓은 빈틈에서 끊는 쪽을 얼마나 쳐 줄지 (단어 폭이 맞는 정도와 견주는 값)
 FAR_PX, FAR_FRAC = px(20), 0.6     # 획의 이 비율 넘게가 짝의 한국어 글자에서 FAR_PX보다 멀면, 글자에 한 표시가 아니라 그 위를 지나간 그림·글씨로 본다 (밑줄은 빼고)
 BIG_CIRCLE = 5                     # 감싼 줄들의 높이보다 이만큼 넘게 큰 동그라미는 글자를 감싼 것으로 보지 않는다
+BARELY = 0.3                       # 구의 이만큼도 감싸지 못했으면 그 구에 친 동그라미인지 알 수 없다
 TORN = 12                          # 겹친 필기 때문에 이보다 많은 조각으로 끊긴 (가장 큰 조각이 절반도 안 되는) 획은 옮기지 않는다 (시험한 다섯 강의에서 밑줄이 아닌 획 가운데 잘 옮겨진 것은 많아야 10조각)
 PALETTE = [(40, 40, 220), (0, 140, 255), (0, 170, 0), (200, 120, 0), (170, 0, 170), (0, 150, 150),
            (90, 60, 200), (30, 110, 200), (60, 160, 90), (200, 80, 80), (150, 60, 120), (100, 130, 30)]   # BGR
@@ -163,7 +164,7 @@ def page_paras(sp, record):
         found = sorted({tuple(int(v) for v in m) for m in re.findall(r"\{@(\d+):(\d+)-(\d+)\}", p.get("en", ""))})
         patches = [(n + 1, k, a, b) for n, (k, a, b) in enumerate(found)]
         number = {(k, a, b): n for n, k, a, b in patches}
-        chars, words = [], []
+        chars, words, placed = [], [], []
         for w in record["words"]:
             if w["para"] != pi: continue
             text = ""
@@ -175,7 +176,8 @@ def page_paras(sp, record):
                     chars.append({"ch": ch, "line": w["line"], "x0": a + (b - a) * k / n, "x1": a + (b - a) * (k + 1) / n, "y0": w["y0"], "y1": w["y1"]})
                 text += val
             words.append(text)
-        out.append({"para": pi, "lines": p["lines"], "ko_lines": rp["lines"], "patches": patches, "en_chars": chars, "en": decode(" ".join(words))})
+            if text: placed.append({"text": decode(text), "line": w["line"], "box": boxes_of(chars[-len(text):], None)[0]})
+        out.append({"para": pi, "lines": p["lines"], "ko_lines": rp["lines"], "patches": patches, "en_chars": chars, "en_words": placed, "en": decode(" ".join(words))})
     return out
 
 
@@ -245,11 +247,55 @@ def align_para(img, info, ko_texts, pairs_in, next_id=1):
     ec = info["en_chars"]
     ku, eu = [False] * len(kc), [False] * len(ec)
     ys = {li: (l["y0"], l["y1"]) for li, l in enumerate(lines)}
-    pairs, problems = [], []
+    pairs, problems, given = [], [], []      # given: 받은 짝 가운데 화면에서 찾은 것 (나누기 전 그대로. make_pairs.py가 짝 목록에 적는다)
 
     spans = []          # 짝마다 (한국어 글자의 시작, 길이), (영어 글자의 시작, 길이)
 
     def add(ko, en, ks, es, auto=False):
+        # 구 안에 양쪽이 똑같은 기호나 수식(X3, 4.2C, PDF)이 하나씩 있으면 그것끼리 먼저 짝짓는다. 그래야 X3에 친 동그라미가 "let X3 be"의 let이 아니라 X3로 간다
+        k_text, e_text = ("".join(c["ch"] for c in cc[q[0]:q[0] + q[1]]) for cc, q in ((kc, ks), (ec, es)))
+        if k_text == e_text and len(k_text) > 1:      # 똑같은 식인데 한쪽에서 줄이 바뀌면 (Z= / aX+bY) 줄이 바뀌는 자리에서 나눈다
+            cut = next((n for n in range(1, len(k_text)) if kc[ks[0] + n]["line"] != kc[ks[0] + n - 1]["line"] or ec[es[0] + n]["line"] != ec[es[0] + n - 1]["line"]), None)
+            if cut:
+                for a, n in ((0, cut), (cut, len(k_text) - cut)): add(k_text[a:a + n], k_text[a:a + n], (ks[0] + a, n, 1), (es[0] + a, n, 1), auto=True)
+                return
+        else:
+            toks = set()
+            for t in re.findall(r"[A-Za-z0-9(\[|][A-Za-z0-9().,+=|\[\]]*", k_text):
+                t = t.rstrip(".,"); toks |= {t, t.strip("()")}
+            km, em, got = [False] * len(k_text), [False] * len(e_text), []
+            for tok in sorted(toks, key=lambda t: (-len(t), t)):
+                if not tok or tok.count("(") != tok.count(")") or not any(c.isalnum() for c in tok) or len(tok) >= len(k_text): continue
+                i, j = k_text.find(tok), e_text.find(tok)
+                if k_text.count(tok) != 1 or e_text.count(tok) != 1 or any(km[i:i + len(tok)]) or any(em[j:j + len(tok)]): continue
+                if len(tok) == 1 and tok.islower() and any(q.isalpha() for q in (e_text[j - 1:j], e_text[j + 1:j + 2])): continue   # a 와 and
+                km[i:i + len(tok)] = em[j:j + len(tok)] = [True] * len(tok); got.append((tok, i, j))
+            # "서로 독립(independent)이면"처럼 괄호 안에 원어를 적은 것: 앞의 한국어도 그 영어를 뜻하므로, 나머지 한국어는 영어 구 전체와 짝짓는다
+            gloss = [g for g in got if g[1] >= 2 and k_text[g[1] - 1] == "(" and "가" <= k_text[g[1] - 2] <= "힣" and k_text[g[1] + len(g[0]):][:1] == ")"]
+            if got and all(m or not c.isalnum() for m, c in zip(em, e_text)): gloss = got      # "Uniform (균일)"처럼 영어 구가 똑같은 부분뿐이면 나머지 한국어도 그 영어를 뜻한다
+            if got:
+                at = len(pairs)
+                for tok, i, j in got: add(tok, tok, (ks[0] + i, len(tok), 1), (es[0] + j, len(tok), 1), auto=True)
+                def runs(mask, base, cc):       # 똑같은 부분을 뺀 나머지를 이어진 것끼리
+                    out, cur = [], []
+                    for n, m in enumerate(list(mask) + [True]):
+                        if not m: cur.append(base + n); continue
+                        if any(cc[c]["ch"].isalnum() for c in cur): out.append(cur)
+                        cur = []
+                    return out
+                rk, rn = runs(km, ks[0], kc), [list(range(es[0], es[0] + es[1]))] if gloss else runs(em, es[0], ec)
+                if rk and rn:
+                    for used, r in ((ku, rk), (eu, rn)):
+                        for q in r:
+                            for c in q: used[c] = True
+                    if gloss: rk = rk[:1] + [q for q in rk[1:] if sum(kc[c]["ch"].isalnum() for c in q) > 3]      # 괄호 뒤의 짧은 조사("이면")는 영어 구의 자리를 차지하지 않는다
+                    spans.append(((rk[0][0], len(rk[0])), (rn[0][0], len(rn[0]))))
+                    pairs.append({"id": next_id + len(pairs), "ko": ko, "en": en, "ko_boxes": [b for q in rk for b in boxes_of([kc[c] for c in q], ys)],
+                                  "ko_box_lines": [li for q in rk for li in sorted({kc[c]["line"] for c in q})], "en_boxes": [b for q in rn for b in boxes_of([ec[c] for c in q], None)], "auto": True})
+                    if gloss:
+                        twin = [q for q in pairs[at:-1] if q["ko"] in [g[0] for g in gloss]]; pairs[-1]["same_as"] = [q["id"] for q in twin]
+                        for q in twin: q["same_as"] = [pairs[-1]["id"]]
+                return
         for used, (k, n, _) in ((ku, ks), (eu, es)):
             used[k:k + n] = [True] * n
         spans.append((ks[:2], es[:2]))
@@ -267,15 +313,15 @@ def align_para(img, info, ko_texts, pairs_in, next_id=1):
             problems.append(f"[{ko} / {en}]: {side}를 화면 글자에서 찾지 못함 (없거나 다른 짝과 겹침)"); continue
         if ks[2] > 1 or es[2] > 1:
             problems.append(f"[{ko} / {en}]: 같은 글자가 여러 곳에 있어 첫 자리를 씀")
-        add(ko, en, ks, es)
+        add(ko, en, ks, es); given.append([ko, en])
     for n, _, _, _ in info["patches"]:            # 수식 조각은 양쪽 위치를 자동으로 짝짓는다
         tag = "{F%d}" % n
         ks, es = find(kc, ku, tag), find(ec, eu, tag)
         if ks is not None and es is not None:
             add(tag, tag, ks, es, auto=True)
     add_originals(kc, ku, ec, spans, pairs, add, " ".join(ko_texts), info["en"])
-    return {"para": info["para"], "lines": info["lines"], "ko": list(ko_texts), "en": info["en"], "ko_lines": lines, "ko_words": kwords,
-            "word_split_margin": int(margin), "word_fit": round(fit, 2), "pairs": pairs, "problems": problems,
+    return {"para": info["para"], "lines": info["lines"], "ko": list(ko_texts), "en": info["en"], "ko_lines": lines, "ko_words": kwords, "en_words": info.get("en_words", []),
+            "word_split_margin": int(margin), "word_fit": round(fit, 2), "pairs": pairs, "given": given, "problems": problems,
             "ko_left": leftovers(kc, ku), "en_left": leftovers(ec, eu),
             "ko_cover": round(sum(ku) / max(1, len(ku)), 3), "en_cover": round(sum(eu) / max(1, len(eu)), 3)}
 
@@ -340,6 +386,28 @@ def torn(e, m):
     return n - 1 > TORN and stats[1:, 4].max() < 0.5 * stats[1:, 4].sum()   # 조각이 많아도 거의 다 한 덩어리면 나머지는 작은 점들이다
 
 
+def unsure_circle(e, pairs, lines):
+    """어느 구에 친 것인지 알 수 없는 동그라미인지. 옮기면 잘리거나 엉뚱한 말까지 덮으므로 제자리에 둔다.
+    - 두 줄에 걸쳐 있는데, 고른 구 가운데 끝만 조금 걸친 것이 있다
+    - 고른 구를 절반도 감싸지 못하면서 그 바깥으로 멀리 나가 있다
+    - 고른 영어 구들이 서로 멀어, 한 번에 감싸려면 다른 말까지 크게 덮어야 한다"""
+    if e["shape"] != "circle" or not pairs: return False
+    x0, y0, x1, y1 = e["bbox"]
+    wide = lambda boxes: sum(b[2] - b[0] for b in boxes)   # noqa: E731
+    def share(p): return sum(max(0, min(b[2], x1) - max(b[0], x0)) for b in p["ko_boxes"] if b[1] < y1 and y0 < b[3]) / max(1, wide(p["ko_boxes"]))
+    vague = [p for p in pairs if "".join(p["ko"].split()) != "".join(p["en"].split())]     # 식이나 기호는 양쪽이 같은 것이라 일부만 감싸도 옮긴다
+    K, E = [b for p in pairs for b in p["ko_boxes"]], [b for p in pairs for b in p["en_boxes"]]
+    k0, k1, by_row = min(b[0] for b in K), max(b[2] for b in K), {}
+    several = max(b[1] for b in K) - min(b[1] for b in K) > px(6)         # 여러 줄을 감싼 동그라미는 영어도 줄마다 끊지 않고 한꺼번에 감싼다 (move_ink.circle_unit)
+    for b in E:
+        r = by_row.setdefault(0 if several else round(b[1] / px(6)), [b[0], b[2]]); r[0], r[1] = min(r[0], b[0]), max(r[1], b[2])
+    spread = sum(b - a for a, b in by_row.values())
+    rows = [l for l in lines if min(y1, l["y1"]) - max(y0, l["y0"]) >= 0.6 * (l["y1"] - l["y0"]) and min(x1, l["x1"]) - max(x0, l["x0"]) > px(10)]
+    if len(rows) > 1 and any(share(p) < BARELY for p in vague): return True
+    if vague and max(map(share, pairs)) < 0.5 and max(k0 - x0, x1 - k1) > px(30): return True
+    return len(pairs) > 1 and spread > 2 * max(x1 - x0, k1 - k0) and wide(E) < 0.7 * spread
+
+
 def strokes_on_pairs(events, page_no, paras):
     """필기 획마다 그 아래의 짝을 찾는다 (ink_events.py와 같은 규칙: 밑줄은 바로 위 줄, 둘러싸기는 안쪽, 그 밖은 겹친 곳)."""
     import ink_events
@@ -363,7 +431,7 @@ def strokes_on_pairs(events, page_no, paras):
         boxes = [b for i in ids for b in by_id[str(i)]["ko_boxes"]]
         far = far_fraction(e, m, boxes) if ids and e["shape"] != "underline" else 0.0
         rows.append({"stroke": e["id"], "start": ink_events.mmss(e["t0"]), "shape": ink_events.SHAPE_KO[e["shape"]], "kind": ink_events.KIND_KO[e["kind"]],
-                     "move": e["kind"] in MOVE_KINDS, "pairs": ids, "far": round(far, 2), "drawing": far > FAR_FRAC or bool(ids) and (beside(e, m, boxes) or torn(e, m)),
+                     "move": e["kind"] in MOVE_KINDS, "pairs": ids, "far": round(far, 2), "drawing": far > FAR_FRAC or bool(ids) and (beside(e, m, boxes) or torn(e, m) or unsure_circle(e, [by_id[str(i)] for i in ids], lines)),
                      "ko": " + ".join(by_id[str(i)]["ko"] for i in ids), "en": " + ".join(by_id[str(i)]["en"] for i in ids),
                      "en_boxes": [b for i in ids for b in by_id[str(i)]["en_boxes"]], "speech_ko": e.get("speech_ko", "")})
     return rows

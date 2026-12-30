@@ -11,11 +11,13 @@
     <차시>/work/web/queued            대기 줄에 있다는 표시 (넣은 시각)
     <차시>/work/web/stop              멈추라는 표시
     <차시>/work/web/link.json         유튜브 링크로 받는 차시: 링크, 제목, 받은 결과
+    <차시>/work/web/fixes.json        "확인할 곳"에서 고쳤지만 아직 영상에 넣지 않은 것 (다시 만들기를 누르면 차시 폴더의 fixes.json으로 옮긴다)
 
 실행 중이 아닐 때 단계가 어디까지 됐는지는 run_all.py --list와 같은 방법으로 판단한다 (run_all.py의 함수를 그대로 부른다).
 그래서 웹을 거치지 않고 명령줄에서 돌린 차시도 같은 상태로 보인다.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -81,7 +83,8 @@ STEP_RESULTS = {
     "align": [("align/check/*.jpg", "대응 확인 그림", "같은 번호와 색이 한 짝"),
               ("align/page_??.csv", "대응표", "")],
     "move": [("out/out_en_ink.mp4", "필기를 옮긴 영상", ""),
-             ("out/move_ink_report.csv", "옮긴 필기 목록", "")],
+             ("out/move_ink_report.csv", "옮긴 필기 목록", ""),
+             ("fixes.json", "고친 것", "")],
     "ink_subs": [("out/out_en_ink_subs.mp4", *OUTPUT_LABELS["out/out_en_ink_subs.mp4"])],
     "merge": [("out/out_en_ink_dub.mp4", *OUTPUT_LABELS["out/out_en_ink_dub.mp4"]),
               ("out/out_en_ink_dub_bg.mp4", *OUTPUT_LABELS["out/out_en_ink_dub_bg.mp4"])],
@@ -99,6 +102,9 @@ def step_groups(lesson, step):
             groups.append({"label": label, "note": note, "kind": KINDS.get(found[0].suffix.lower(), "file"),
                            "files": [{"file": p.relative_to(lesson).as_posix(), "size": p.stat().st_size} for p in found]})
     return groups
+
+
+DRAFT = "work/web/fixes.json"        # 확인할 곳에서 고쳤지만 아직 영상에 넣지 않은 것
 
 
 class Refused(Exception):
@@ -208,6 +214,9 @@ class Jobs:
         self.proc, self.proc_name = None, None
         self.fetches = {}                    # 유튜브에서 영상을 받고 있는 차시 → 진행 (받는 일은 이 서버 안에서 한다)
         self.fetch_turn = threading.Lock()   # 한 번에 하나씩 받는다
+        self.checks = {}                     # 차시 이름 → (파일의 표시, 확인할 곳, 불확실한 자막)
+        self.fix_lock = threading.RLock()    # 고친 것을 읽고 적는 동안
+        self.drawing = threading.Semaphore(2)     # 확인할 곳의 그림은 한꺼번에 둘까지 만든다
 
     # ---------- 차시 폴더 ----------
 
@@ -501,6 +510,167 @@ class Jobs:
         self.plans.pop(name, None)
         return self.run_all.place_mark(lesson) != before
 
+    # ---------- 확인할 곳 (out/ink_check.json, subs/en.json의 메모)과 고친 것 (fixes.json) ----------
+
+    def made_fixes(self, lesson):
+        """웹에서 고친 것 (없으면 fixes.json), 그것이 아직 영상에 넣지 않은 것인지, 읽을 수 없으면 그 까닭."""
+        fixes = self.run_all.fixes
+        with self.fix_lock:
+            for path, waiting in ((lesson / DRAFT, True), (lesson / fixes.FILE, False)):
+                if not path.is_file(): continue
+                why = fixes.problem(path)
+                return ({"ink": [], "subs": []}, waiting, f"{path.name}을 읽을 수 없습니다: {why}") if why else (fixes.load(lesson, path.relative_to(lesson)), waiting, "")
+        return {"ink": [], "subs": []}, False, ""
+
+    def picture_mark(self, lesson, made):
+        """확인할 곳의 그림이 달라졌는지 보는 표시. "그대로 맞음"과 자막은 그림을 바꾸지 않고, 필기를 다시 만들면 바뀐다."""
+        return hashlib.sha1(f"{self.run_all.fixes.key(made, 'ink')} {(lesson / 'out' / 'ink_check.json').stat().st_mtime_ns}".encode()).hexdigest()[:12]
+
+    def check(self, lesson, steps, active, full=False):
+        """확인할 곳의 수와 고친 수. full이면 화면에서 고치는 데 필요한 것 전부. 볼 것이 없는 차시면 None."""
+        state = {s["name"]: s["state"] for s in steps}
+        if active or not has_file(lesson / self.video):
+            return None
+        fixes, path, subs, events = self.run_all.fixes, lesson / "out" / "ink_check.json", lesson / "subs" / "en.json", lesson / "ink" / "events.json"
+        if not has_file(path):       # 목록이 생기기 전에 만든 차시
+            return {"old": True} if not full and state.get("move") == "done" and has_file(events) else None
+        key = (str(path), path.stat().st_mtime_ns, subs.stat().st_mtime_ns if subs.is_file() else 0)
+        if self.checks.get(lesson.name, (None,))[0] != key:
+            units = (read_json(subs) or {}).get("units", [])
+            self.checks[lesson.name] = key, read_json(path), [{"id": u["id"], "start": u["start"], "end": u["end"], "ko": u["ko"], "en": u.get("en_ai") or u.get("en", ""), "note": u["note"]}
+                                                              for u in units if u.get("note")]
+        _, data, notes = self.checks[lesson.name]
+        # 고친 것을 넣는 실행을 멈췄거나 실패했어도 목록은 그대로 보고 되돌릴 수 있다. 필기나 짝의 자리를 다시 만들었으면 낡은 목록이라 보이지 않는다
+        if not data or state.get("move") != "done" and (any(state.get(s) != "done" for s in ("ink", "align")) or data.get("source") != fixes.source(lesson)):
+            return None
+        made, waiting, bad = self.made_fixes(lesson)
+        fixed = fixes.of_strokes(made["ink"], [dict(m, bbox=m["box"]) for m in data["marks"]])
+        said = {(f["id"], f["ko"]): f for f in made["subs"]}
+        seen = [any(i in fixed for i in p["marks"]) for p in data["places"]]
+        heard = [said.get((u["id"], u["ko"])) for u in notes]
+        changed = sum(f["do"] != "ok" for f in made["ink"] + made["subs"])
+        out = {"old": False, "places": len(seen), "left": len(seen) - sum(seen), "notes": len(notes), "notes_left": sum(f is None for f in heard), "changed": changed,
+               "waiting": waiting, "bad": bad}      # waiting: 고쳤지만 아직 영상에 넣지 않은 것이 있는지
+        if full:
+            out.update({k: data[k] for k in ("slide", "visits", "marks", "words")}, spots=[dict(p, seen=s) for p, s in zip(data["places"], seen)],
+                       lines=[dict(u, fix=f and {"do": f["do"], "en": f.get("en", "")}) for u, f in zip(notes, heard)],
+                       fixed={i: {"do": f["do"], "words": f.get("words", [])} for i, f in fixed.items()}, version=self.picture_mark(lesson, made))
+        return out
+
+    def check_list(self, name):
+        lesson = self.dir(name)
+        view = self.view(name)
+        got = self.check(lesson, view["steps"], view["state"] in ("running", "queued"), full=True)
+        if got is None:
+            raise Refused("지금은 확인할 곳을 볼 수 없습니다.")
+        return got
+
+    def save_fix(self, name, new):
+        """고친 것을 적는다. 영상에는 다시 만들기를 눌러야 들어간다.
+        new: {"marks": [{"id": 획 번호, "do": move, keep, hide, ok 또는 null(되돌리기), "words": 고른 낱말의 번호들}]} 또는 {"line": 문장 번호, "do": text, ok 또는 null, "en": 문장}"""
+        with self.fix_lock:
+            now_, lesson, fixes = self.check_list(name), self.dir(name), self.run_all.fixes
+            made, waiting, why = self.made_fixes(lesson)
+            if why: raise Refused(why)
+            final = self.final_fixes(lesson)
+            base = (read_json(lesson / DRAFT) or {}).get("base", final) if waiting else final       # 웹에서 고치기 시작할 때의 fixes.json
+            try:
+                if "line" in new:
+                    unit = next(u for u in now_["lines"] if u["id"] == new["line"])
+                    made["subs"] = [f for f in made["subs"] if f["id"] != unit["id"]]
+                    if new["do"]: made["subs"].append({"id": unit["id"], "ko": unit["ko"], "do": new["do"], **({"en": " ".join(new["en"].split())} if new["do"] == "text" else {})})
+                else:
+                    strokes = [dict(m, bbox=m["box"]) for m in now_["marks"]]
+                    for one in new["marks"]:
+                        mark = next(m for m in now_["marks"] if m["id"] == one["id"])
+                        while old := fixes.of_strokes(made["ink"], strokes).get(mark["id"]):       # 손으로 적은 것까지 있으면 이 획에 여럿일 수 있다
+                            made["ink"] = [f for f in made["ink"] if f is not old]
+                        if not one["do"]: continue
+                        entry = {"page": mark["page"], "t0": mark["t0"], "box": mark["box"], "do": one["do"]}
+                        if one["do"] == "move":
+                            row = now_["words"][str(mark["page"])]
+                            picked = [row[i] for i in range(min(one["words"]), max(one["words"]) + 1) if i >= 0]
+                            entry.update(to=fixes.rows_of([{"line": (w[1], w[2]), "box": w[3]} for w in picked]), words=[w[0] for w in picked])
+                        made["ink"].append(entry)
+            except (KeyError, IndexError, TypeError, ValueError, AttributeError, StopIteration):
+                raise Refused("고친 값이 맞지 않습니다.", 400) from None
+            if fixes.wrong(made):
+                raise Refused("고친 값이 맞지 않습니다.", 400)
+            both = fixes.merge(made, base, final)
+            if all(fixes.key(both, part) == fixes.key(final, part) for part in ("ink", "subs")):     # 영상이 달라지지 않는 것(그대로 맞음)은 바로 적는다
+                if both != final: self.write_fixes(lesson / fixes.FILE, both)
+                (lesson / DRAFT).unlink(missing_ok=True)
+            else:
+                self.write_fixes(lesson / DRAFT, {**made, "base": base})
+            return self.check_list(name)
+
+    def final_fixes(self, lesson):
+        """영상에 넣는 고친 것 (fixes.json)."""
+        fixes = self.run_all.fixes
+        why = fixes.problem(lesson / fixes.FILE) if (lesson / fixes.FILE).exists() else ""
+        if why:
+            raise Refused(f"{fixes.FILE}을 읽을 수 없습니다: {why}")
+        return fixes.load(lesson)
+
+    @staticmethod
+    def write_fixes(path, made):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(made, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        for left in (4, 3, 2, 1, 0):
+            try:
+                return os.replace(tmp, path)
+            except PermissionError:      # 윈도우에서는 다른 프로세스가 읽고 있는 동안 바꿀 수 없다
+                if not left: raise
+                time.sleep(0.05)
+
+    def apply_fixes(self, name):
+        """고친 것을 넣어 영상을 다시 만든다. 목록이 없는 예전 차시면 필기부터 다시 만들어 목록까지 만든다."""
+        lesson = self.dir(name)
+        now_ = self.view(name)["check"]
+        if now_ is None:
+            raise Refused("지금은 다시 만들 수 없습니다.")
+        if now_["old"]:
+            self.run_all.ask_again(lesson, self.run_all.LIST_STEPS)
+        else:
+            with self.fix_lock:
+                made, waiting, why = self.made_fixes(lesson)
+                if why: raise Refused(why)
+                if not waiting: raise Refused("새로 고친 것이 없습니다.")
+                final = self.final_fixes(lesson)
+                self.write_fixes(lesson / self.run_all.fixes.FILE, self.run_all.fixes.merge(made, (read_json(lesson / DRAFT) or {}).get("base", final), final))
+                (lesson / DRAFT).unlink()
+        self.plans.pop(name, None)
+        if self.plan(name, lesson)[2]:       # 넣다가 멈춘 것을 되돌렸으면 다시 만들 것이 없다
+            self.enqueue(name)
+
+    def check_picture(self, name, page, t, mark):
+        """한 순간의 원본(위)과 고친 대로 그린 결과(아래)를 붙인 그림 (JPEG)과, 그것이 화면이 달라고 한 상태(mark)의 그림인지."""
+        lesson = self.dir(name)
+        made = self.made_fixes(lesson)[0]
+        fits = has_file(lesson / "out" / "ink_check.json") and self.picture_mark(lesson, made) == mark
+        cmd = [sys.executable, str(self.run_all.SCRIPTS / "ink_check.py"), "--page", str(page), "--at", f"{t:.2f}", "--video", self.video, "--delay", self.run_all.DELAY, "--fixes", "-"]
+        with self.drawing:
+            try:
+                got = subprocess.run(cmd, cwd=str(lesson), input=json.dumps(made).encode(), capture_output=True, timeout=60, **NO_WINDOW)
+            except (OSError, subprocess.TimeoutExpired):
+                got = None
+        if not got or got.returncode or not got.stdout:
+            raise Refused("이 순간의 그림을 만들지 못했습니다.", 500)
+        return got.stdout, fits
+
+    def sound(self, name, start, end):
+        """강의의 한 부분의 원래 소리 (MP3). 받아쓴 것이 맞는지 들어 볼 때"""
+        start = max(0.0, start)
+        try:
+            got = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{start:.2f}", "-t", f"{min(60.0, max(0.5, end - start)):.2f}", "-i", str(self.dir(name) / self.video),
+                                  "-vn", "-ac", "1", "-b:a", "96k", "-f", "mp3", "-"], capture_output=True, timeout=30, **NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired):
+            got = None
+        if not got or not got.stdout:
+            raise Refused("소리를 읽지 못했습니다.", 404)
+        return got.stdout
+
     # ---------- 실행 ----------
 
     def run_state(self, name):
@@ -747,7 +917,7 @@ class Jobs:
 
         out.update(steps=steps, problems=[] if active or state == "fetching" else problems, missing=missing, inputs=inputs, outputs=outputs,
                    run=run, log=log, editable=not active and not position and state != "fetching", link=link, screen=self.screen(lesson, steps),
-                   captions=self.captions(lesson, steps, active),
+                   captions=self.captions(lesson, steps, active), check=self.check(lesson, steps, bool(active or position)),
                    from_video=self.run_all.from_video(lesson),
                    has_run_log=(lesson / "work" / "web" / "run.log").is_file())
         return out

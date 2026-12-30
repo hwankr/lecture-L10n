@@ -18,13 +18,18 @@
     옮긴 뼈대를 원래 펜 굵기로 다시 그린다 (영어 구가 더 길거나 짧아도 선 굵기가 변하지 않는다).
     구의 양 끝 CAP픽셀은 그대로 두고 가운데만 늘이거나 줄여서, 동그라미의 옆선 모양이 변하지 않게 한다.
     밑줄·글씨는 구마다 따로 옮긴다 (영어에서 떨어져 있으면 두 군데로 나뉜다). 동그라미는 끊지 않고 영어 구들을 한꺼번에 감싼다.
-    대응표에 없는 필기(수식 위, 빈 곳, 대응표가 없는 페이지)는 제자리에 그린다.
+    대응표에 없는 필기(수식 위, 빈 곳, 대응표가 없는 페이지)는 제자리에 그린다. 글자 위를 지나간 그림의 한 획도 그림과 함께 제자리에 둔다.
+    긴 화살표는 옮긴 필기에 닿은 끝만 따라가고 다른 끝은 제자리에 남는다.
 
 실시간 조건: 획의 대상이 정해진 시각(events.json의 decided) 전에는 그 획이 어디로 갈지 모르므로 제자리에 그리고, 정해지면 옮긴다.
     --delay 초만큼 학생 화면을 늦춰 내보내면, 그 사이에 대상이 정해진 획은 처음부터 영어 자리에 그려진다.
 
+사람이 고친 필기: fixes.json에 적힌 획은 그대로 따른다 (고른 영어 위로, 제자리, 지우기). 웹의 "확인할 곳"에서 고치면 적힌다. 형식은 fixes.py.
+    잘못 옮겼을 수 있는 필기는 out\\ink_check.json에 적어 둔다 (ink_check.py).
+
 빠르게 만들기: 영상을 1분씩 나눠 --workers개씩 동시에 그린 뒤 이어 붙인다. 프레임마다 그 시각의 화면과 필기 이벤트 표만 보고 그리므로,
     나눠서 그려도 한 번에 그린 것과 같다. (비교 영상, 비교 그림, --pairs-live는 나누지 않고 차례로 그린다)
+    조각은 work\\parts_out_en_ink에 남겨 두고, 다시 실행하면 달라진 조각만 그린다.
 
 짝 목록을 수업 중에 만드는 경우 (--pairs-live): 영문 화면은 미리 만들어 두고, 짝 목록(make_pairs.py)은 페이지가 처음 뜬 순간 요청한다고 본다.
     응답이 오고 대응표가 만들어질 때까지 그 페이지의 필기는 제자리에 그리고, 준비되면 옮긴다. 다시 본 페이지는 만들어 둔 것을 바로 쓴다.
@@ -37,7 +42,9 @@
 import argparse
 import base64
 import csv
+import hashlib
 import json
+import pickle
 import re
 import shutil
 import subprocess
@@ -52,6 +59,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent / "screen"))
 import align_phrases   # noqa: E402
 
+import fixes   # noqa: E402
 import view   # noqa: E402
 from frames import WORKERS, color_args, cut_video, frame_at, last_before, one_core, open_video, read_frames, steady, video_info   # noqa: E402
 from ink_events import own_ink   # noqa: E402
@@ -181,27 +189,23 @@ def doubled(pairs, box):
     return out
 
 
-def plan_stroke(e, pairs, size, text=None, pen_w=None):
-    """획 하나를 어떻게 옮길지: 획의 픽셀을 가장 가까운 한국어 상자에 나눠 주고, 상자마다 옮길 조각을 만든다.
+def mask_of(e):
+    """획의 픽셀 (mask_box 안, True/False)."""
+    return cv2.imdecode(np.frombuffer(base64.b64decode(e["mask"]), np.uint8), cv2.IMREAD_GRAYSCALE) > 0
+
+
+def bones_of(e, text=None, pen_w=None):
+    """획의 뼈대 픽셀 (X, Y)와, 칠한 자리처럼 뼈대 대신 모양 그대로 옮길 획인지.
     text: 그 화면의 text_near(). 주면 끊긴 틈을 글자 둘레에서만 이어, 여러 번 겹쳐 그린 동그라미의 선들이 한 덩어리로 붙지 않는다.
     pen_w: 그 펜의 굵기. 주면 펜보다 훨씬 두꺼운 획(칠한 자리)은 뼈대 대신 모양 그대로 옮긴다."""
-    H, W = size
     x0, y0, x1, y1 = e["mask_box"]
-    m = cv2.imdecode(np.frombuffer(base64.b64decode(e["mask"]), np.uint8), cv2.IMREAD_GRAYSCALE) > 0
-    if e["shape"] == "circle":   # 동그라미는 끊지 않는다: 감싼 한국어 구 전체 → 영어 구 전체
-        units = [circle_unit(pairs, e["mask_box"])]
-    else:                        # 밑줄·글씨는 구마다 따로
-        skip = doubled(pairs, e["mask_box"])
-        units = [(p["ko_boxes"], [] if p["id"] in skip else p["en_boxes"]) for p in pairs]
-    kboxes = [(u, i, b) for u, (K, *_) in enumerate(units) for i, b in enumerate(K)]
-    # 뼈대: 글자를 지나며 끊긴 틈을 이은 뒤 가운데 선만 남긴다
+    # 글자를 지나며 끊긴 틈을 이은 뒤 가운데 선만 남긴다
     pad = BRIDGE
-    big = np.pad(m.astype(np.uint8), pad)
+    big = np.pad(mask_of(e).astype(np.uint8), pad)
     joined = cv2.morphologyEx(big, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (BRIDGE, BRIDGE)))
     if text is not None:
         there = cv2.copyMakeBorder(text, pad, pad, pad, pad, cv2.BORDER_CONSTANT)[y0:y1 + 2 * pad, x0:x1 + 2 * pad]
         joined = cv2.morphologyEx(big, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) | (joined & there)
-    sk = thin(joined)
     # 형광펜처럼 여러 번 칠해 한 덩어리가 된 획: 펜 굵기로는 깎이지 않고 남는 부분이 절반을 넘는다. 두 번 겹쳐 그린 동그라미처럼 사이가 빈 획은 아니다.
     # 가는 펜은 글자에 친 작은 고리도 글자 틈을 메우면 덩어리가 되므로 실제 필기만으로 잰다
     solid = False
@@ -209,10 +213,36 @@ def plan_stroke(e, pairs, size, text=None, pen_w=None):
         filled = big if text is None else big | (joined & cv2.erode(there, np.ones((3, 3), np.uint8)))   # 글자가 비친 자리만 메운 모양
         k = int(round(1.6 * pen_w)) + 1
         shape, most = (filled, 0.5) if pen_w >= THICK else (big, 0.6)
-        solid = cv2.morphologyEx(shape, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))).sum() > most * shape.sum()
-        if solid: sk = filled > 0
-    ys, xs = np.nonzero(sk)
-    X, Y = xs + x0 - pad, ys + y0 - pad
+        solid = bool(cv2.morphologyEx(shape, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))).sum() > most * shape.sum())
+    ys, xs = np.nonzero(filled if solid else thin(joined))
+    return xs + x0 - pad, ys + y0 - pad, solid
+
+
+def plan_of(e, size, bones, **more):
+    """획 하나의 계획에서 어떻게 옮기든 같은 부분: 언제 옮기고, 제자리의 어디를 지우는지."""
+    H, W = size; x0, y0, x1, y1 = e["mask_box"]
+    full = np.zeros((H, W), np.uint8)
+    full[y0:y1, x0:x1][mask_of(e)] = 1
+    # 마스크는 획이 있는 범위만 잘라 둔다: ((y0, y1, x0, x1), 마스크). 그 밖은 모두 0이다
+    def cut(mask, margin):
+        b = max(0, y0 - margin), min(H, y1 + margin), max(0, x0 - margin), min(W, x1 + margin)
+        return b, mask[b[0]:b[1], b[2]:b[3]].copy()
+    return {"id": e["id"], "t0": e["t0"], "decided": e["decided"], "erased": e["erased"], "pen": e.get("pen", 0), "segs": [], "units": 1,
+            "own": cut(cv2.dilate(full, np.ones((3, 3), np.uint8)), 1 + SEEN),   # 이 획의 픽셀 (가장자리 포함). 뒤에 SEEN픽셀 넓혀 쓸 자리까지
+            "near": cut(cv2.dilate(full, np.ones((NEAR, NEAR), np.uint8)) > 0, NEAR // 2),     # 제자리 그림에서 지울 범위
+            "solid": False, "width": full.sum() / max(1, bones), **more}         # 펜 굵기 = 넓이 / 뼈대 길이
+
+
+def plan_stroke(e, pairs, size, text=None, pen_w=None):
+    """획 하나를 어떻게 옮길지: 획의 픽셀을 가장 가까운 한국어 상자에 나눠 주고, 상자마다 옮길 조각을 만든다. text, pen_w: bones_of()"""
+    H, W = size
+    if e["shape"] == "circle":   # 동그라미는 끊지 않는다: 감싼 한국어 구 전체 → 영어 구 전체
+        units = [circle_unit(pairs, e["mask_box"])]
+    else:                        # 밑줄·글씨는 구마다 따로
+        skip = doubled(pairs, e["mask_box"])
+        units = [(p["ko_boxes"], [] if p["id"] in skip else p["en_boxes"]) for p in pairs]
+    kboxes = [(u, i, b) for u, (K, *_) in enumerate(units) for i, b in enumerate(K)]
+    X, Y, solid = bones_of(e, text, pen_w)
     ok = (X >= 0) & (X < W) & (Y >= 0) & (Y < H)
     X, Y = X[ok], Y[ok]
     best, bd = np.zeros(len(X), int), np.full(len(X), 1e9)
@@ -221,8 +251,6 @@ def plan_stroke(e, pairs, size, text=None, pen_w=None):
         d = np.hypot(np.maximum(np.maximum(b[0] - X, X - (b[2] - 1)), 0), np.maximum(np.maximum(b[1] - view.px(4) - Y, Y - (b[3] + view.px(8))), 0)) + 0.01 * n
         sel = d < bd
         best[sel], bd[sel] = n, d[sel]
-    full = np.zeros((H, W), np.uint8)
-    full[y0:y1, x0:x1][m] = 1
     segs, parts = [], {}
     for u, unit in enumerate(units):
         for s in segments(*unit) if unit[1] else []:
@@ -235,18 +263,139 @@ def plan_stroke(e, pairs, size, text=None, pen_w=None):
             if len(rows):
                 ry0, ry1 = int(rows[0]), int(rows[-1]) + 1
                 segs.append(dict(s, part=part[ry0:ry1, max(0, s["sx0"]):max(0, min(W, s["sx1"]))].copy(), ry0=ry0, ry1=ry1))
-    # 마스크는 획이 있는 범위만 잘라 둔다: ((y0, y1, x0, x1), 마스크). 그 밖은 모두 0이다
-    def cut(mask, margin):
-        b = max(0, y0 - margin), min(H, y1 + margin), max(0, x0 - margin), min(W, x1 + margin)
-        return b, mask[b[0]:b[1], b[2]:b[3]].copy()
-    return {"id": e["id"], "t0": e["t0"], "decided": e["decided"], "erased": e["erased"], "pen": e.get("pen", 0), "segs": segs, "units": len(units),
-            "own": cut(cv2.dilate(full, np.ones((3, 3), np.uint8)), 1 + SEEN),   # 이 획의 픽셀 (가장자리 포함). 뒤에 SEEN픽셀 넓혀 쓸 자리까지
-            "near": cut(cv2.dilate(full, np.ones((NEAR, NEAR), np.uint8)) > 0, NEAR // 2),     # 제자리 그림에서 지울 범위
-            "solid": solid, "width": m.sum() / max(1, len(X))}            # 펜 굵기 = 넓이 / 뼈대 길이
+    kept = sum(int((best == n).sum()) for n, (u, _, _) in enumerate(kboxes) if units[u][1])       # 그리려고 한 뼈대 픽셀 (doubled()로 뺀 짝은 세지 않는다)
+    return plan_of(e, size, len(X), segs=segs, units=len(units), solid=solid, kept=kept)
+
+
+def neighbors(P, Q):
+    """뼈대에서 이웃한 픽셀의 짝. 옮긴 자리(Q)에서 이 짝들을 선으로 이으면 늘여도 끊기지 않는다. 멀리 갈라진 짝(화살촉과 줄기 사이 등)은 잇지 않는다."""
+    if not len(P): return np.zeros((0, 2), int)
+    x, y = (P - P.min(0)).astype(int).T
+    at = np.full((y.max() + 2, x.max() + 3), -1); at[y, x + 1] = np.arange(len(P))
+    out = [np.column_stack([np.arange(len(P))] * 2)]          # 혼자 떨어진 점도 찍는다
+    for dx, dy in ((1, 0), (0, 1), (1, 1), (-1, 1)):
+        j = at[y + dy, x + 1 + dx]; i = np.flatnonzero(j >= 0); out.append(np.column_stack([i, j[i]]))
+    e = np.vstack(out)
+    return e[np.hypot(*(Q[e[:, 0]] - Q[e[:, 1]]).T) < view.px(12)]
+
+
+def plan_points(e, size, P, Q, solid=False, **more):
+    """뼈대 픽셀마다 갈 자리를 정해 둔 계획: P(지금 자리)를 Q로."""
+    return plan_of(e, size, len(P), points=(P.astype(int), Q.astype(np.float32), neighbors(P, Q)), solid=solid, **more)
+
+
+def drawn_box(p):
+    """옮긴 획이 그려질 범위 [x0, y0, x1, y1]. 그릴 것이 없으면 None."""
+    if p.get("points") is not None:
+        Q = p["points"][1]
+        return [float(v) for v in (*Q.min(0), *(Q.max(0) + 1))] if len(Q) else None
+    if not p["segs"]: return None
+    return [min(s["dx0"] for s in p["segs"]), min(s["ry0"] + s["dy"] for s in p["segs"]), max(s["dx1"] for s in p["segs"]), max(s["ry1"] + s["dy"] for s in p["segs"])]
+
+
+def plan_fixed(e, rows, size, text, pen_w, line=None):
+    """사람이 고른 영어 낱말(rows: 줄마다 상자 하나)로 획을 옮기는 계획. 자르지 않고 한 덩어리로 옮긴다.
+    동그라미는 고른 말을 감싸게, 밑줄처럼 옆으로 긴 획은 고른 말의 폭에 맞춰 늘이거나 줄이고, 화살표나 체크 표시는 크기를 바꾸지 않는다.
+    line: 획이 있던 한국어 줄의 상자. 크기를 바꾸지 않는 획의 높낮이를 맞추는 데 쓴다."""
+    X, Y, solid = bones_of(e, text, pen_w)
+    P = np.column_stack([X, Y]).astype(float)
+    if not len(P): return plan_points(e, size, P, P)
+    (a0, b0), (a1, b1) = P.min(0), P.max(0)
+    w, h = max(1.0, a1 - a0), max(1.0, b1 - b0)
+    def fit(sel, box):      # 고른 픽셀들의 가로세로 범위를 box에 맞춘다
+        q = P[sel]; lo, hi = q.min(0), q.max(0)
+        return np.array(box[:2]) + (q - lo) / np.maximum(1.0, hi - lo) * (np.array(box[2:]) - box[:2])
+    whole = [min(r[0] for r in rows), min(r[1] for r in rows), max(r[2] for r in rows), max(r[3] for r in rows)]
+    row = rows[0][3] - rows[0][1]
+    if e["shape"] == "circle":
+        side = view.px(9)
+        tall = max(whole[3] - whole[1] + view.px(8), min(h, whole[3] - whole[1] + 1.2 * row))
+        cx, cy = (whole[0] + whole[2]) / 2, (whole[1] + whole[3]) / 2
+        Q = fit(slice(None), [whole[0] - side, cy - tall / 2, whole[2] + side, cy + tall / 2])
+    elif e["shape"] == "underline" or w > 2.5 * h:
+        Q, cuts = P.copy(), np.cumsum([0] + [r[2] - r[0] for r in rows]) / sum(r[2] - r[0] for r in rows)
+        for r, c0, c1 in zip(rows, cuts[:-1], cuts[1:]):         # 고른 말이 두 줄이면 줄의 폭만큼 나눠 긋는다
+            sel = (P[:, 0] >= a0 + c0 * w) & ((P[:, 0] < a0 + c1 * w) | (c1 == 1))
+            if not sel.any(): continue
+            dy = r[3] - line[3] if line is not None else r[3] + view.px(2) - (b0 + b1) / 2
+            Q[sel] = fit(sel, [r[0], P[sel][:, 1].min() + dy, r[2], P[sel][:, 1].max() + dy])
+    else:
+        r = rows[-1]
+        dy = r[3] - line[3] if line is not None else (r[1] + r[3]) / 2 - (b0 + b1) / 2
+        Q = P + [(r[0] + r[2]) / 2 - (a0 + a1) / 2, dy]
+    return plan_points(e, size, P, Q, solid)
+
+
+LINK = view.px(200)           # 이보다 짧은 선은 이음선으로 보지 않는다
+TOUCH = view.px(14)           # 이음선의 끝에서 이 거리 안에 있는 획이나 구에 닿은 것으로 본다
+
+
+HELD = 5                      # 제자리에 남는 필기와 펜 굵기의 이만큼 넘게 맞닿은 획은 그 필기의 일부로 본다
+HELD_SEC = 25                 # 그 필기를 이만큼(초) 안에 이어 그렸을 때만
+
+
+def part_of_drawing(e, stays, pen_w):
+    """글자를 지나가는 그림이나 손글씨의 한 획인지: 제자리에 남는 필기(stays)에 이어서 그렸고 서로 맞닿아 있다.
+    이런 획만 옮기면 그래프의 눈금 하나, X의 한쪽 다리가 그림에서 떨어져 나간다. 밑줄과 동그라미는 필기에 닿아도 글자에 친 것이라 보지 않는다."""
+    if e["shape"] not in ("freeform", "line"): return False
+    x0, y0, x1, y1 = e["mask_box"]; m, reach, touch = mask_of(e), view.px(4), 0
+    near = cv2.dilate(np.pad(m.astype(np.uint8), reach), view.box(9))
+    for q in stays:
+        if not (0 <= e["t0"] - q["t1"] <= HELD_SEC) or (q["erased"] is not None and q["erased"] <= e["t0"]): continue
+        a0, b0, a1, b1 = q["mask_box"]
+        xa, ya, xb, yb = max(x0 - reach, a0), max(y0 - reach, b0), min(x1 + reach, a1), min(y1 + reach, b1)
+        if xa >= xb or ya >= yb: continue
+        touch += int((mask_of(q)[ya - b0:yb - b0, xa - a0:xb - a0] & (near[ya - y0 + reach:yb - y0 + reach, xa - x0 + reach:xb - x0 + reach] > 0)).sum())
+    return touch > HELD * (pen_w or view.px(3))
+
+
+def plan_link(e, plans, events, size, bones):
+    """긴 화살표나 이음선: 한쪽 끝이 옮긴 획에 닿아 있으면, 그 끝은 옮긴 획을 따라가고 다른 끝은 제자리에 남도록 모양을 돌리고 줄인다.
+    닿은 것이 없거나 선이 아니면 None. bones: 획 번호 → 뼈대 픽셀 (같은 획을 여러 번 재지 않게 적어 둔다)"""
+    x0, y0, x1, y1 = e["bbox"]
+    if e["kind"] != "over" or e["shape"] == "circle" or np.hypot(x1 - x0, y1 - y0) < LINK: return None
+    def of(q):
+        if q["id"] not in bones: bones[q["id"]] = np.column_stack(bones_of(q)[:2]).astype(float)
+        return bones[q["id"]]
+    P = of(e)
+    if len(P) < view.px(40): return None
+    a = P[np.argmax(np.hypot(*(P - P.mean(0)).T))]; b = P[np.argmax(np.hypot(*(P - a).T))]; a = P[np.argmax(np.hypot(*(P - b).T))]
+    chord = np.hypot(*(b - a))
+    if chord < LINK or e["px"] > 3.2 * view.K * chord: return None      # 짧은 선, 글씨, 고리가 섞인 획은 건드리지 않는다
+    axis = (b - a) / chord; along = (P - a) @ axis
+    if np.ptp((P - a) @ np.array([-axis[1], axis[0]])) > 0.6 * chord: return None      # 선이 아니라 그림이나 글씨
+    by_id, ends = {q["id"]: q for q in events}, []
+    for end in (a, b):
+        best, bd = None, TOUCH
+        for p in plans:
+            q = by_id[p["id"]]
+            if p.get("link") or drawn_box(p) is None or q["t0"] > e["t1"] or (p["erased"] is not None and p["erased"] <= e["t0"]): continue
+            c = q["bbox"]
+            if np.hypot(max(c[0] - end[0], end[0] - c[2], 0), max(c[1] - end[1], end[1] - c[3], 0)) > TOUCH: continue
+            d = np.hypot(*(of(q) - end).T).min()
+            if d <= bd: best, bd = p, d
+        ends.append((end, None if best is None else drawn_box(best)))
+    if ends[0][1] is None and ends[1][1] is None: return None
+    if ends[0][1] and ends[1][1] and np.hypot(*(np.add(ends[0][1][:2], ends[0][1][2:]) - np.add(ends[1][1][:2], ends[1][1][2:]))) < 2 * TOUCH: return None      # 양 끝이 같은 필기에 닿은 선(밑줄 위의 괄호 등)은 한 점으로 모이므로 제자리에 둔다
+    new = []
+    for k, (end, box) in enumerate(ends):
+        if box is None: new.append(end); continue
+        far = ends[1 - k]; goal = far[0] if far[1] is None else np.array([(far[1][0] + far[1][2]) / 2, (far[1][1] + far[1][3]) / 2])
+        c, r = np.array([(box[0] + box[2]) / 2, (box[1] + box[3]) / 2]), np.array([(box[2] - box[0]) / 2, (box[3] - box[1]) / 2])
+        u = goal - c; u = u / max(1e-6, np.hypot(*(u / r)))            # 옮긴 동그라미 둘레에서 상대쪽을 보는 점
+        new.append(c + u)
+    na, nb = new; k = np.hypot(*(nb - na)) / chord
+    turn = np.array([axis @ (nb - na), axis[0] * (nb - na)[1] - axis[1] * (nb - na)[0]]) / max(1e-6, np.hypot(*(nb - na)))
+    D = P - a
+    Q = na + k * np.column_stack([D[:, 0] * turn[0] - D[:, 1] * turn[1], D[:, 0] * turn[1] + D[:, 1] * turn[0]])
+    tip, tail = along > chord - view.px(16), along < view.px(16)      # 화살촉은 줄이지 않고 그대로 옮긴다
+    Q[tip] = P[tip] - b + nb
+    if ends[0][1] is not None: Q[tail] = P[tail] - a + na
+    return plan_points(e, size, P, Q, link=True)
 
 
 class PageInk:
-    def __init__(self, no, ko, en, align, events, align_live=None):
+    def __init__(self, no, ko, en, align, events, align_live=None, fixed=None):
         self.no, self.en8 = no, en              # 페이지마다 모든 그리기 프로세스가 하나씩 갖는 것이라 크지 않게 둔다
         self.pens = view.fit_pens(ko)
         self.own = own_ink(cv2.cvtColor(ko, cv2.COLOR_BGR2HSV), self.pens).astype(np.uint8) * 255   # 슬라이드에 원래 있는 펜 색 부분
@@ -256,6 +405,7 @@ class PageInk:
         self.dark = cv2.absdiff(gray, cv2.medianBlur(gray, view.odd(21))) > 60     # 화면의 글자
         self.hidden = view.cover_mask()          # 교수 얼굴 화면 등에 가린 부분은 원래 영상을 그대로 보인다
         self.enter, self.wait, self.ready = 0.0, None, 0.0   # --pairs-live: 처음 뜬 시각, 짝이 준비되기까지 걸린 시간, 준비된 시각
+        self.fixed, self.on = fixed or {}, {}    # 사람이 고친 획 {획 번호: 고친 것} (fixes.of_strokes) / 획마다 그 아래의 짝 (align_phrases.strokes_on_pairs)
         self.plans, self.targets = self.plan(align, events, en.shape[:2])
         # 수업 중에 받은 짝으로 만든 대응표가 따로 있으면 수업 중 화면에는 그것을 쓴다
         self.live_plans, self.live_targets = self.plan(align_live, events, en.shape[:2]) if align_live is not None else (self.plans, self.targets)
@@ -264,21 +414,51 @@ class PageInk:
 
     def measure_width(self, plans):
         """펜마다 굵기를 정한다: 옮길 획들의 굵기 가운데 가운데값."""
-        for n in {p["pen"] for p in plans if not p["solid"]}:
-            self.pen_w[n] = int(np.clip(round(float(np.median([p["width"] for p in plans if p["pen"] == n and not p["solid"]]))), view.px(2), view.px(9)))
+        self.pen_w, plans = {}, [p for p in plans if not p["solid"]]     # 수업 중에는 획이 늘 때마다 다시 정한다
+        # 사람이 고친 획과 이음선은 그 펜으로 저절로 옮긴 획이 없을 때만 본다
+        for some in ([p for p in plans if not p.get("points")], [p for p in plans if p.get("points") and len(p["points"][0])]):
+            for n in {p["pen"] for p in some} - set(self.pen_w):
+                self.pen_w[n] = int(np.clip(round(float(np.median([p["width"] for p in some if p["pen"] == n]))), view.px(2), view.px(9)))
 
     def plan(self, align, events, size):
-        """대응표 하나로 옮길 획의 계획과, 획마다 옮겨 갈 짝을 만든다."""
-        plans, targets, habits = [], {}, PenHabits()
+        """대응표 하나로 옮길 획의 계획과, 획마다 옮겨 갈 짝을 만든다. 사람이 고친 획(self.fixed)은 고친 대로 한다."""
+        habits, here = PenHabits(), sorted((e for e in events if e["page"] == self.no), key=lambda e: e["t0"])
         for e in events: habits.learn(e)
-        if align is not None:
-            pair_by_id = {p["id"]: p for pa in align["paras"] for p in pa["pairs"]}
-            for r in align_phrases.strokes_on_pairs(events, self.no, align["paras"]):
-                if r["move"] and r["pairs"] and not r["drawing"]:   # 글자를 지나간 큰 그림·글씨는 제자리에 둔다
-                    e = next(q for q in events if q["id"] == r["stroke"])
-                    plans.append(plan_stroke(e, [pair_by_id[i] for i in r["pairs"]], size, self.text, habits.width(e.get("pen", 0))))
-                    targets[e["id"]] = r
+        width = lambda e: habits.width(e.get("pen", 0))   # noqa: E731
+        pair_by_id = {p["id"]: p for pa in (align or {}).get("paras", []) for p in pa["pairs"]}
+        on = {r["stroke"]: r for r in align_phrases.strokes_on_pairs(events, self.no, align["paras"])} if align is not None else {}
+        self.on.update(on)
+        go, by_hand = {}, []
+        for e in here:
+            f, r = self.fixed.get(e["id"]), on.get(e["id"])
+            if f and f["do"] == "hide": by_hand.append((e, plan_points(e, size, np.zeros((0, 2)), np.zeros((0, 2)), hand=True, decided=e["t0"]), ""))      # 고친 획은 갈 곳을 이미 알므로 그리기 시작할 때부터 고친 대로 보인다
+            elif f and f["do"] == "move" and f.get("to"): by_hand.append((e, plan_fixed(e, fixes.target(f, align), size, self.text, width(e), self.line_of(e, align)) | {"hand": True, "decided": e["t0"]}, " ".join(f.get("words", []))))
+            elif f and f["do"] == "keep" or r is None: continue
+            elif r["move"] and r["pairs"] and not r["drawing"]: go[e["id"]] = r           # 글자를 지나간 큰 그림·글씨는 제자리에 둔다
+        bones, stays, plans, targets = {}, [], [p for _, p, _ in by_hand], {e["id"]: {"ko": "(고침)", "en": to} for e, _, to in by_hand}
+        done = set(targets) | {e["id"] for e in here if (self.fixed.get(e["id"]) or {}).get("do") == "keep"}
+        links = [e for e in here if e["id"] not in go and e["id"] not in done]
+        first = {i: plan_stroke(e, [pair_by_id[k] for k in go[i]["pairs"]], size, self.text, width(e)) for e in here if (i := e["id"]) in go}
+        follow = {e["id"] for e in links if plan_link(e, plans + list(first.values()), events, size, bones) is not None}
+        for e in here:
+            i = e["id"]
+            if i in go and not part_of_drawing(e, stays, width(e)):
+                plans.append(first[i]); targets[i] = go[i]
+            elif i not in targets and i not in follow: stays.append(e)         # 제자리에 두기로 한 획
+        moved = list(plans)
+        for e in links:
+            got = plan_link(e, moved, events, size, bones)
+            if got is not None: plans.append(got); targets[e["id"]] = {"ko": "(이음선)", "en": "(이음선)"}
         return plans, targets
+
+    def line_of(self, e, align):
+        """획이 있는 한국어 줄의 상자. 밑줄은 바로 위의 줄. 없으면 None."""
+        x0, y0, x1, y1 = e["bbox"]; best, most = None, 0
+        for l in [l for pa in (align or {}).get("paras", []) for l in pa["ko_lines"]]:
+            low = l["y1"] + (0.9 * (l["y1"] - l["y0"]) if e["shape"] == "underline" else view.px(4))
+            both = max(0, min(x1, l["x1"]) - max(x0, l["x0"])) * max(0, min(y1, low) - max(y0, l["y0"]))
+            if both > most: best, most = [l["x0"], l["y0"], l["x1"], l["y1"]], both
+        return best
 
     def alpha(self, crop):
         """이 프레임의 필기를 얹을 진하기. realtime_sim.py와 같은 방식."""
@@ -321,6 +501,12 @@ class PageInk:
                 if not drawn.any(): continue
                 mb = (solid if p["solid"] else bones)[p["pen"]]
                 seen = cv2.dilate(drawn, k9)         # 지금까지 그려진 부분 (글자에 가려 끊긴 틈은 이어 준다)
+                if p.get("points"):
+                    P, Q, near = p["points"]
+                    X, Y = P.T; ok = (X >= ox0) & (X < ox1) & (Y >= oy0) & (Y < oy1); ok[ok] = seen[Y[ok] - oy0, X[ok] - ox0] > 0
+                    lines = np.rint(Q[near[ok[near[:, 0]] & ok[near[:, 1]]]]).astype(np.int32)
+                    if len(lines): cv2.polylines(mb, list(lines), False, 1, 3 if p["solid"] else 1)
+                    continue
                 for s in p["segs"]:
                     sx0, sx1 = max(0, s["sx0"]), min(W, s["sx1"])
                     if sx1 <= sx0: continue
@@ -514,22 +700,59 @@ def draw_part(job):
     return first_t, count
 
 
-def draw_all(args, pages, visits, out_path):
-    """영상을 PART_SEC초씩 나눠 동시에 그리고 이어 붙인다. 돌려주는 값: (첫 프레임 시각, 프레임 수, 초당 프레임 수)"""
+def digest(*things):
+    return hashlib.sha1(pickle.dumps(things, protocol=4)).hexdigest()
+
+
+def part_keys(args, pages, visits, jobs, shared):
+    """구간마다, 그 구간의 그림을 정하는 것 전체의 표시. 지난번과 같으면 그 구간은 다시 그리지 않아도 된다.
+    영상, 그리는 코드, 화면 영역과 펜 색, 그 구간에 나오는 페이지의 화면, 그 구간에 보이는 획의 계획이 들어간다."""
+    video = Path(args.video).stat()
+    code = [hashlib.sha1((Path(__file__).parent / n).read_bytes()).hexdigest() for n in ("move_ink.py", "frames.py", "view.py")]
+    where = view.load()
+    base = digest(video.st_size, video.st_mtime_ns, code, where["frame"], where["slide"], where["cover"], [p["color"] for p in where["pens"]], args.delay, shared["fps"], shared["length"], shared["steady"], shared["under"], sorted(shared["colors"].items()))
+    screen = {no: digest(pg.own, pg.text, pg.gone, pg.over, pg.en8, sorted(pg.pen_w.items())) for no, pg in pages.items()}
+    plans = {no: [(p["t0"], p["erased"], digest(p)) for p in pg.plans] for no, pg in pages.items()}
+    keys = []
+    for a, b, _ in jobs:
+        end = shared["length"] + 60 if b is None else b
+        seen = sorted((v["page"], v["start"], v["end"]) for v in visits if v["start"] <= end + 1 and v["end"] >= a - 1)
+        near = [(no, screen.get(no), [d for t0, gone, d in plans.get(no, []) if t0 - 1 <= end and (gone is None or gone + 1 >= a)]) for no in sorted({v[0] for v in seen})]
+        keys.append(digest(base, a, b, seen, near))
+    return keys
+
+
+def draw_all(args, pages, visits, out_path, colors):
+    """영상을 PART_SEC초씩 나눠 동시에 그리고 이어 붙인다. 조각을 남겨 두고, 다음에는 달라진 조각만 다시 그린다. 돌려주는 값: (첫 프레임 시각, 프레임 수, 초당 프레임 수)"""
     fps, length, _, _ = video_info(args.video)
-    colors = measure_pens(args.video, pages, visits, args.start, args.end, json.load(open(args.events, encoding="utf-8"))["events"])
     parts = Path("work") / f"parts_{out_path.stem}"
-    shutil.rmtree(parts, ignore_errors=True)     # 지난 실행이 중간에 멈춰 남은 조각
-    parts.mkdir(parents=True)
+    parts.mkdir(parents=True, exist_ok=True)
     jobs = [(a, b, str(parts / f"{n:04d}.mp4")) for n, (a, b) in enumerate(cut_video(args.start, args.end, length, fps, PART_SEC))]
     shared = {"under": list(UNDER), "video": args.video, "fps": fps, "length": length, "steady": steady(args.video), "pages": pages, "visits": visits, "delay": args.delay, "colors": colors, "color": color_args(args.video)}
+    log = parts / "parts.json"
+    try:
+        had = json.loads(log.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        had = {}
+    keys = part_keys(args, pages, visits, jobs, shared)
+    done = {path: had[path] for (_, _, path), key in zip(jobs, keys) if (had.get(path) or {}).get("key") == key and Path(path).is_file() and Path(path).stat().st_size == had[path]["size"]}
+    todo = [j for j in jobs if j[2] not in done]
+    for f in parts.glob("*.mp4"):
+        if f.as_posix() not in {Path(q).as_posix() for q in done}: f.unlink()       # 다시 그릴 조각과, 지난 실행이 중간에 멈춰 남은 조각
+    if done: print(f"  {len(jobs)}개 구간 가운데 달라진 {len(todo)}개만 다시 그립니다", flush=True)
+    key_of = {path: key for (_, _, path), key in zip(jobs, keys)}
+    if todo:
+        with ProcessPoolExecutor(min(args.workers, len(todo)), initializer=start_worker, initargs=(shared,)) as pool:
+            for n, (job, (t, c)) in enumerate(zip(todo, pool.map(draw_part, todo)), 1):
+                path = job[2]
+                done[path] = {"key": key_of[path], "first": t, "count": c, "size": Path(path).stat().st_size if c else 0}
+                if c: log.write_text(json.dumps(done), encoding="utf-8")
+                print(f"  {n} / {len(todo)} 구간", flush=True)
     first_t, count, made = None, 0, []
-    with ProcessPoolExecutor(min(args.workers, len(jobs)), initializer=start_worker, initargs=(shared,)) as pool:
-        for n, ((_, _, path), (t, c)) in enumerate(zip(jobs, pool.map(draw_part, jobs)), 1):
-            if c:
-                if first_t is None: first_t = t
-                count += c; made.append(path)
-            print(f"  {n} / {len(jobs)} 구간", flush=True)
+    for _, _, path in jobs:
+        if done[path]["count"]:
+            if first_t is None: first_t = done[path]["first"]
+            count += done[path]["count"]; made.append(path)
     if not count:
         raise SystemExit("처리한 프레임이 없습니다. --start, --end 값을 확인하세요.")
     names = parts / "list.txt"
@@ -539,7 +762,7 @@ def draw_all(args, pages, visits, out_path):
     whole = args.start == 0 and args.end is None
     cmd += ["-c:a", "copy"] if whole else ["-c:a", "aac", "-b:a", "160k"]   # 전체면 원래 강의 소리를 그대로 옮긴다
     subprocess.run(cmd + [str(out_path)], check=True)
-    shutil.rmtree(parts, ignore_errors=True)
+    if not whole: shutil.rmtree(parts, ignore_errors=True)
     return first_t, count, fps
 
 
@@ -632,16 +855,18 @@ def main():
 
     data = json.load(open(args.events, encoding="utf-8"))
     events, visits = data["events"], data["visits"]
-    pages = {}
+    pages, aligns, made = {}, {}, fixes.load()["ink"]
+    fixed = fixes.of_strokes(made, events)
     for f in sorted(Path(args.pages_ko).glob("page_*.png")):
         no = int(re.findall(r"\d+", f.stem)[-1])
         enf, af = Path(args.pages_en) / f.name, Path(args.align) / (f.stem + ".json")
         if not enf.exists(): continue
-        align = json.load(open(af, encoding="utf-8")) if af.exists() else None
+        aligns[no] = json.load(open(af, encoding="utf-8")) if af.exists() else None
         lf = Path(args.align_live) / (f.stem + ".json") if args.pairs_live and args.align_live else None
-        pages[no] = PageInk(no, imread_any(f), imread_any(enf), align, events, json.load(open(lf, encoding="utf-8")) if lf and lf.exists() else None)
+        pages[no] = PageInk(no, imread_any(f), imread_any(enf), aligns[no], events, json.load(open(lf, encoding="utf-8")) if lf and lf.exists() else None, fixed)
     print("대응표가 있는 페이지:", [no for no, p in pages.items() if p.plans] or "없음",
           "| 옮길 획:", sum(len(p.plans) for p in pages.values()))
+    if made: print(f"사람이 고친 필기 {len(made)}개" + (f" (지금의 필기에서 찾지 못한 것 {len(made) - len(fixed)}개)" if len(fixed) < len(made) else ""))
     habits = PenHabits()
     for e in events:
         if e["page"] in pages: habits.learn(e, pages[e["page"]])
@@ -675,7 +900,8 @@ def main():
     out_path.parent.mkdir(parents=True, exist_ok=True)
     # 보통 영상은 나눠서 동시에 그리고, 비교 영상과 비교 그림, 수업 중에 받은 짝을 쓰는 영상은 차례로 그린다
     if cmp_delay is None and not args.stills and not live:
-        first_t, count, fps = draw_all(args, pages, visits, out_path)
+        colors = measure_pens(args.video, pages, visits, args.start, args.end, events)
+        first_t, count, fps = draw_all(args, pages, visits, out_path, colors)
     else:
         first_t, count, fps = draw_in_order(args, pages, visits, out_path, tag)
     t_end = first_t + count / fps
@@ -703,6 +929,11 @@ def main():
             never = ~first & (t0s + wait - d >= gone)      # 옮길 수 있게 되기 전에 지워진 획
             print(f"  화면 {d:g}초 지연: {int(first.sum())}개가 처음부터 영어 자리에 그려지고, {int((~first & ~never).sum())}개는 제자리에 보였다가 옮겨짐"
                   + (f", {int(never.sum())}개는 옮겨지기 전에 지워짐" if never.any() else ""))
+    if cmp_delay is None and not args.stills and not live and args.start == 0 and args.end is None:
+        import ink_check       # ink_check도 이 모듈을 불러오므로 쓸 때 불러온다
+        screens = lambda no: [imread_any(Path(d) / f"page_{no:02d}.png") for d in (args.pages_ko, args.pages_en)]   # noqa: E731
+        found = ink_check.save(pages, aligns, screens, events, visits, colors, UNDER, out_path.parent / ink_check.FILE)
+        print(f"  확인할 곳 {len(found)}곳 → {out_path.parent / ink_check.FILE}")
     print(f"완료 → {out_path}, {rep}")
 
 

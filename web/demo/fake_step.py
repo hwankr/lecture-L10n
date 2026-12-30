@@ -54,6 +54,8 @@ def make(rel):
         for name in ("frame", "check"):   # 화면에서 영역을 그려 볼 바탕
             Path("work/view").mkdir(parents=True, exist_ok=True)
             Path(f"work/view/{name}.jpg").write_bytes(grey_png(1280, 720))
+    elif p.name == "ink_check.json":     # 확인할 곳이 없는 차시
+        p.write_text(json.dumps({"slide": [0, 0, 1280, 720], "visits": [], "places": [], "marks": [], "words": {}}), encoding="utf-8")
     elif p.name in ("screen_spec.json", "align_spec.json"):
         p.write_text(json.dumps({page: [] for page in PAGES}), encoding="utf-8")
     else:
@@ -71,7 +73,7 @@ def main():
         if os.environ.get("L10N_DEMO_FAIL") == name and i >= ticks // 2:
             print(f"[가짜 단계] {name}: L10N_DEMO_FAIL이 이 단계라서 일부러 실패한다", flush=True)
             return 1
-    for rel in step["makes"] + [m for m in step.get("also", []) if m.endswith(".pptx")]:
+    for rel in step["makes"] + [m for m in step.get("also", []) if m.endswith((".pptx", "ink_check.json"))]:
         make(rel)
     return 0
 

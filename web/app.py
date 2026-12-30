@@ -14,6 +14,7 @@
       영상 파일 대신 유튜브 링크를 넣으면 서버가 영상을 받아 온다. 본인이 올렸거나 허락받은 영상에만 쓴다 (youtube.py).
     - 화면 영역과 펜 색: 영상에서 찾은 슬라이드 영역, 교수 화면에 가린 곳, 펜 색을 그림 위에 보여 주고 고칠 수 있게 한다 (view.json).
     - 자막 위치: 영상의 한 장면 위에서 자막을 놓을 곳을 고른다 (captions.json).
+    - 확인할 곳: 잘못 옮겼을 수 있는 필기와 번역이 불확실한 자막만 모아 보여 주고, 원본과 나란히 보며 바로 고친다 (fixes.json).
     - 실행: python scripts\\run_all.py --lesson <폴더> 를 따로 도는 프로세스로 띄운다 (runner.py). 한 번에 한 차시만 돌고 나머지는 줄을 선다.
     - 진행 상태: run_all.py가 적는 work\\run_all\\status.json과 단계별 로그를 읽어 보여 준다.
     - 결과: 영문 강의자료와 합본 영상을 화면에서 보고 내려받는다. 단계마다 만든 중간 결과도 펼쳐 볼 수 있다.
@@ -32,6 +33,11 @@
     POST /api/lessons/<이름>/screen            화면 영역과 펜 색 저장 {"slide": [x, y, 너비, 높이], "cover": [[...], ...], "pens": [{"color": [R, G, B]}, ...]}
     POST /api/lessons/<이름>/captions          자막 위치 저장 {"place": "bottom" | "top" | "outside", "margin": 띄우는 거리, "run": 바뀌었으면 바로 다시 만들지}
     GET  /api/lessons/<이름>/frame?t=<초>      영상의 한 장면 (영역과 펜 색을 고칠 때). &made=1이면 자막을 입히기 전의 영문 화면 영상에서 (자막 위치를 고를 때)
+    GET  /api/lessons/<이름>/check             확인할 곳 전부 (획과 영어 낱말의 자리, 불확실한 자막, 고친 것)
+    POST /api/lessons/<이름>/check             고치기 {"marks": [{"id", "do": "move" | "keep" | "hide" | "ok" | null, "words": [낱말 번호]}]} 또는 {"line": 문장 번호, "do": "text" | "ok" | null, "en"}
+    POST /api/lessons/<이름>/check/apply       고친 것을 넣어 다시 만들기 (바뀐 구간만). 목록이 없는 예전 차시면 필기부터 다시 만든다
+    GET  /api/lessons/<이름>/check/picture?page=&t=&v=   한 순간의 원본과 고친 결과를 위아래로 붙인 그림
+    GET  /api/lessons/<이름>/sound?from=&to=   강의의 한 부분의 원래 소리
     GET  /api/lessons/<이름>/logs/<단계|run>    단계별 로그, 전체 실행 로그
     GET  /api/lessons/<이름>/steps/<단계>       그 단계가 만든 결과 파일 목록 (끝난 단계만)
     GET  /api/lessons/<이름>/files/<경로>       결과 파일 (?download=1 이면 내려받기)
@@ -61,7 +67,7 @@ STALL = 60          # 이만큼(초) 주고받는 것이 없으면 연결을 끊
 
 def for_viewer(view):
     """보기만 하는 사람에게는 로그와 실행 전 점검 내용(서버의 폴더 경로가 들어 있다)을 빼고 준다."""
-    view.update(problems=[], log=None, has_run_log=False, editable=False, screen=None, captions=None, link=None)
+    view.update(problems=[], log=None, has_run_log=False, editable=False, screen=None, captions=None, check=None, link=None)
     for step in view["steps"]:
         step["log"] = False
     return view
@@ -88,7 +94,7 @@ def create_app(jobs, login=None, demo=False):
             return
         if g.role is None:
             raise Refused("로그인이 필요합니다.", 401)
-        if g.role != auth.ADMIN and (request.endpoint in ("log", "frame") or not reading and request.endpoint != "logout"):
+        if g.role != auth.ADMIN and (request.endpoint in ("log", "frame", "check", "picture", "sound") or not reading and request.endpoint != "logout"):
             raise Refused("보기 비밀번호로는 할 수 없는 일입니다.", 403)
 
     @app.after_request
@@ -195,6 +201,31 @@ def create_app(jobs, login=None, demo=False):
     @app.get("/api/lessons/<name>/frame")
     def frame(name):
         return Response(jobs.frame(name, request.args.get("t", 0.0, type=float), "made" in request.args), content_type="image/jpeg")
+
+    @app.get("/api/lessons/<name>/check")
+    def check(name):
+        return jsonify(jobs.check_list(name))
+
+    @app.post("/api/lessons/<name>/check")
+    def fix(name):
+        data = request.get_json(silent=True)
+        return jsonify(jobs.save_fix(name, data if isinstance(data, dict) else {}))
+
+    @app.post("/api/lessons/<name>/check/apply")
+    def apply(name):
+        jobs.apply_fixes(name)
+        return jsonify(jobs.view(name))
+
+    @app.get("/api/lessons/<name>/check/picture")
+    def picture(name):
+        image, fits = jobs.check_picture(name, request.args.get("page", 0, type=int), request.args.get("t", 0.0, type=float), request.args.get("v", ""))
+        got = Response(image, content_type="image/jpeg")
+        got.headers["Cache-Control"] = "private, max-age=3600" if fits else "no-store"      # 주소의 v가 지금 상태의 표시일 때만 남긴다. 고치거나 다시 만들면 v가 바뀐다
+        return got
+
+    @app.get("/api/lessons/<name>/sound")
+    def sound(name):
+        return Response(jobs.sound(name, request.args.get("from", 0.0, type=float), request.args.get("to", 0.0, type=float)), content_type="audio/mpeg")
 
     @app.get("/api/lessons/<name>/logs/<which>")
     def log(name, which):

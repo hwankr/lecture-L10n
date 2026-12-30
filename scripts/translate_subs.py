@@ -29,6 +29,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
+import fixes   # 같은 scripts 폴더 (사람이 고친 문장)
 from apikey import require_key   # 같은 scripts 폴더
 
 BATCH = 20            # 한 번에 번역을 요청하는 문장 수
@@ -365,7 +366,7 @@ def main():
         for u in units:
             o = old.get(u["id"])
             if o and o.get("ko") == u["ko"] and o.get("en"):
-                u["en"] = o["en"]
+                u["en"] = o.get("en_ai") or o["en"]       # 사람이 고친 문장은 아래에서 fixes.json을 보고 다시 넣는다
                 if o.get("note"):
                     u["note"] = o["note"]
 
@@ -385,6 +386,8 @@ def main():
         print(f"\n번역에 {clock(took)} 걸림, 입력 {translator.input_tokens:,} 토큰, 출력 {translator.output_tokens:,} 토큰")
     else:
         print("모든 문장이 이미 번역되어 있습니다. 자막 파일만 다시 만듭니다.")
+    fixed = fixes.apply_subs(units, fixes.load()["subs"])
+    if fixed: print(f"사람이 고친 문장 {fixed}개")
     save()
 
     cues = make_cues(units)

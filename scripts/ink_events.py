@@ -219,9 +219,10 @@ def find_targets(shape, bbox, cy, m, lines):
         for i in cand:
             a0, a1 = (x0, x1) if lo is None else (lo[i], hi[i])
             toks = []
+            on_text = sum(max(0, min(a1, b) - max(a0, a)) for a, b, _ in lines[i]["toks"])     # 글자 하나에 친 작은 동그라미는 옆의 빈칸까지 감싼다. 글자 위를 지난 폭만으로 잰다
             for a, b, txt in lines[i]["toks"]:
                 ov = min(a1, b) - max(a0, a)
-                if ov > 0 and (ov >= 0.5 * (b - a) or ov >= 0.6 * (a1 - a0)):
+                if ov > 0 and (ov >= 0.5 * (b - a) or ov >= 0.6 * (a1 - a0) or ov >= 0.6 * on_text and ov >= 0.35 * (a1 - a0)):
                     toks.append([a, b, txt])
             if toks:
                 picked.append((i, toks))
@@ -549,6 +550,8 @@ class Tracker:
                             if st["tip"]: st["tip_prev"] = st["tip"]
                             st["tip"], st["tip_t"] = [], t; st["frames"] += 1
                         st["tip"].append(box); st["t1"] = t - on_lag
+                        st["new_px"] = st.get("new_px", 0) + c["area"]
+                        if st["new_px"] >= NOISE_PX: st["t_drawn"], st["new_px"] = t - on_lag, 0      # 몇 픽셀 깜빡인 것은 그린 것으로 치지 않는다
 
                 while pending:
                     moved = True
@@ -570,7 +573,7 @@ class Tracker:
         # 5) 다 그린 획 확정, 가려진 채 오래 안 보이는 획은 지워진 것으로 처리
         for i in list(cur.alive):
             st = strokes[i]
-            if st["open"] and t - on_lag - st["t1"] >= CLOSE_SEC:
+            if st["open"] and t - on_lag - st.get("t_drawn", st["t0"]) >= CLOSE_SEC:
                 self.close(st, t)
         for i, since in list(low_since.items()):
             st = strokes[i]

@@ -123,7 +123,7 @@ def check(img, infos, answer):
         if pa["word_fit"] > ap_.FIT_WARN:
             notes.append(f"P{pi}: the spacing in \"ko\" does not match the gaps on the slide (word widths are off)")
         problems += notes
-        entries.append({"lines": info["lines"], "ko": ko, "pairs": [[p["ko"], p["en"]] for p in pa["pairs"] if not p.get("auto")],
+        entries.append({"lines": info["lines"], "ko": ko, "pairs": pa["given"],
                         "cover": pa["ko_cover"], "margin": pa["word_split_margin"], "fit": pa["word_fit"]})
     return entries, problems
 

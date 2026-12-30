@@ -514,11 +514,144 @@ function nudgeCaption(ev, local, most, redraw) {
   redraw();
 }
 
+// ---------- 확인할 곳 ----------
+
+// 잘못 옮겼을 수 있는 필기와 번역이 불확실한 자막만 모아 하나씩 본다. 필기는 왼쪽(원본)에서 고르고, 오른쪽(결과)에서 영어 낱말을 끌어 고르면 그리로 옮긴다.
+// 고칠 때마다 서버에 적히고, 영상에는 "다시 만들기"를 눌러야 들어간다. 열어 둔 동안 local.chk에 목록과 지금 보는 곳이 있다
+const SIGN = { stay: "제자리에 남음", part: "일부만 가리킴", two_lines: "두 줄로 나뉨", many: "여러 구", lost: "일부가 사라짐", hand: "고침" };
+const DID = { move: "옮김", keep: "제자리", hide: "지움", ok: "맞음", text: "고침" };
+
+async function openCheck(name, local) {
+  local.chk = { tab: "ink", at: 0, mark: null, drag: null, data: null, busy: false, error: "" };
+  $("#checksubs").replaceChildren();       // 자막을 다시 만들었으면 줄이 달라졌을 수 있다
+  await loadCheck(name, local);
+  const c = local.chk;
+  if (!c || !c.data) return;
+  c.at = Math.max(0, c.data.spots.findIndex((p) => !p.seen));
+  if (!c.data.spots.length) c.tab = "subs";
+  pickMark(c);
+}
+
+async function loadCheck(name, local, body) {
+  const c = local.chk;
+  c.busy = true; c.error = "";
+  try { c.data = await api(body ? "POST" : "GET", `/lessons/${name}/check`, body); }
+  catch (e) { c.error = e.message; }
+  c.busy = false;
+  return !c.error;
+}
+
+const spotOf = (c) => c.free || c.data.spots[c.at];
+const markOf = (c, id) => c.data.marks.find((m) => m.id === id);
+function pickMark(c) {       // 이 곳에서 먼저 볼 획: 아직 고치지 않은 것 가운데 신호가 있는 것
+  const ids = spotOf(c) ? spotOf(c).marks : [];
+  c.mark = ids.find((i) => !c.data.fixed[i]) ?? ids[0] ?? null;
+  c.drag = null;
+}
+
+function goSpot(c, at) {
+  c.free = null;
+  c.at = Math.min(Math.max(at, 0), c.data.spots.length - 1);
+  pickMark(c);
+}
+
+function nextSpot(c) {       // 다음에 볼 곳. 뒤에 없으면 앞에서 찾는다
+  const n = c.data.spots.length, k = [...Array(n).keys()].map((i) => (c.at + 1 + i) % n).find((i) => !c.data.spots[i].seen);
+  if (k == null) return;
+  goSpot(c, k);
+}
+
+// 목록에 없는 곳: 적은 시각에 보이는 필기를 모두 고를 수 있게 한다
+function findTime(c, text) {
+  const v = text.trim().split(":").map(Number);
+  if (!text.trim() || v.some((x) => Number.isNaN(x))) return;
+  const t = v.reduce((sum, x) => sum * 60 + x, 0), visit = c.data.visits.find(([, a, b]) => a <= t && (b == null || t < b));
+  if (!visit) { c.error = "이 시각에는 필기를 옮긴 화면이 없습니다."; return; }
+  c.error = "";
+  c.free = { page: visit[0], t, marks: c.data.marks.filter((m) => m.page === visit[0] && m.t0 <= t && (m.erased == null || m.erased > t)).map((m) => m.id) };
+  c.mark = c.free.marks[c.free.marks.length - 1] ?? null;
+  c.drag = null;
+}
+
+// 이 곳에서 고를 수 있는 획: 신호가 있는 획과, 그때 함께 보이는 획
+const visibleMarks = (c) => { const p = spotOf(c); return c.data.marks.filter((m) => m.page === p.page && (p.marks.includes(m.id) || (m.t0 <= p.t && p.t - m.t0 < 600 && (m.erased == null || m.erased > p.t)))); };
+const undone = (c, m) => m.signs.includes("hand") && (c.data.fixed[m.id]?.do ?? "ok") === "ok";       // 영상에는 고친 것이 들어 있지만 되돌렸다
+const wordsOf = (c, m) => { const f = c.data.fixed[m.id]; return f && f.do === "move" ? f.words.join(" ") : undone(c, m) ? "" : m.en && !m.en.startsWith("(") ? m.en : ""; };
+
+function drawCheck(name, d, local) {
+  const box = $("#check"), k = d.check;
+  if (local.chk && !k) local.chk = null;       // 실행이 시작됐다
+  box.hidden = !(admin && k && (k.old || k.places + k.notes));
+  if (box.hidden) return;
+  const c = local.chk, left = k.old ? 0 : k.left + k.notes_left;
+  setHTML($("#checkhead"), `<h2>확인할 곳</h2>${k.old ? `<button class="btn small" data-act="check-apply" ${local.busy ? "disabled" : ""}>필기 다시 만들고 찾기</button>`
+    : `<span>${left ? `${left}곳 남음` : "모두 봄"}</span><button class="btn small" data-act="${c ? "check-close" : "check-open"}">${c ? "접기" : "열기"}</button>`}
+    ${k.waiting ? `<button class="btn primary small" data-act="check-apply" ${local.busy || (c && c.busy) ? "disabled" : ""}>${k.changed ? `고친 ${k.changed}개` : "되돌린 것"} 넣어 다시 만들기</button>` : ""}`);
+  const on = !!(c && c.data);
+  $("#checkbody").hidden = !c;
+  setHTML($("#checkerr"), c && (c.error || k.bad) ? `<div class="notice bad">${esc(c.error || k.bad)}</div>` : c && !on ? `<p class="muted">불러오는 중</p>` : "");
+  $("#checkin").hidden = !on;
+  if (!on) return;
+  setHTML($("#checktabs"), [["ink", "필기", c.data.left], ["subs", "자막", c.data.notes_left]].map(([key, label, n]) =>
+    `<button type="button" data-act="check-tab" data-tab="${key}" class="${key === c.tab ? "on" : ""}" aria-pressed="${key === c.tab}">${label} ${n}</button>`).join(""));
+  $("#checkink").hidden = c.tab !== "ink";
+  $("#checksubs").hidden = c.tab !== "subs";
+  if (c.tab === "subs") return drawLines(c);
+  setHTML($("#spots"), c.data.spots.map((p, i) => `<button type="button" data-act="spot" data-i="${i}" class="${!c.free && i === c.at ? "on" : ""} ${p.seen ? "seen" : ""}" ${!c.free && i === c.at ? `aria-current="true"` : ""}>${mmss(p.t)}</button>`).join(""));
+  if (spotKey(c) !== c.shown) {      // 지금 보는 곳이 줄에서 보이게
+    c.shown = spotKey(c);
+    const now_ = $("#spots .on");
+    if (now_) $("#spots").scrollLeft = now_.offsetLeft - $("#spots").clientWidth / 2;
+  }
+  const p = spotOf(c);
+  $("#spot").hidden = !p;
+  if (!p) return;
+  const src = `/api/lessons/${name}/check/picture?page=${p.page}&t=${p.t}&v=${c.data.version}`;
+  for (const img of document.querySelectorAll("#spot img")) if (img.getAttribute("src") !== src) { img.src = src; $("#spot").classList.add("loading"); }
+  const [, , W, H] = c.data.slide, marks = visibleMarks(c);
+  $("#spot").style.setProperty("--shape", `${W} / ${H}`);
+  const rect = (b, cls, more = "") => `<rect class="${cls}" ${more} x="${b[0] - 5}" y="${b[1] - 5}" width="${b[2] - b[0] + 10}" height="${b[3] - b[1] + 10}" rx="4"/>`;
+  const order = [...marks].sort((a, b) => (b.box[2] - b.box[0]) * (b.box[3] - b.box[1]) - (a.box[2] - a.box[0]) * (a.box[3] - a.box[1]));      // 작은 획이 위에 오게
+  setHTML($("#pickmark"), `<svg viewBox="0 0 ${W} ${H}">${order.map((m) => rect(m.box, `mark ${m.id === c.mark ? "on" : !p.marks.includes(m.id) ? "" : m.signs.length ? "sign" : "seen"}`, `data-act="mark" data-id="${m.id}"`)).join("")}</svg>`);
+  const m = markOf(c, c.mark), f = m && c.data.fixed[m.id], words = c.data.words[p.page] || [];
+  const [a, b] = c.drag ? [Math.min(...c.drag), Math.max(...c.drag)] : [-1, -1];
+  setHTML($("#pickword"), `<svg viewBox="0 0 ${W} ${H}">${m && m.now && !f && !undone(c, m) ? rect(m.now, "mark on still") : ""}${words.map((w, i) => `<rect class="word ${i >= a && i <= b ? "on" : ""}" data-word="${i}" x="${w[3][0] - 3}" y="${w[3][1] - 2}" width="${w[3][2] - w[3][0] + 6}" height="${w[3][3] - w[3][1] + 4}" rx="3"/>`).join("")}</svg>`);
+  const signs = m ? (f ? [DID[f.do]] : undone(c, m) ? ["되돌림"] : m.signs.map((s) => SIGN[s])) : [];
+  setHTML($("#spotnow"), `<b>${mmss(p.t)}</b>${signs.map((s) => `<span class="badge ${f ? "done" : "blocked"}">${esc(s)}</span>`).join("")}<span class="muted">${esc(m ? wordsOf(c, m) : "이때 보이는 필기 없음")}</span>`);
+  const off = c.busy || !m ? "disabled" : "";
+  setHTML($("#spotbtns"), `<button class="btn" data-act="fix" data-do="ok" ${off}>맞음</button><button class="btn" data-act="fix" data-do="keep" ${off}>제자리에 두기</button><button class="btn" data-act="fix" data-do="hide" ${off}>지우기</button>
+    ${f ? `<button class="btn" data-act="fix" data-do="" ${off}>되돌리기</button>` : ""}<button class="btn" data-act="spot-next" ${c.data.left ? "" : "disabled"}>다음</button>`);
+  const after = c.data.spots[c.at + 1];
+  if (after && !c.free) new Image().src = `/api/lessons/${name}/check/picture?page=${after.page}&t=${after.t}&v=${c.data.version}`;      // 다음 그림을 미리 만들어 둔다
+}
+const spotKey = (c) => (c.free ? `t${c.free.t}` : c.at);
+
+// 불확실한 자막: 원래 소리를 듣고 문장을 고친다. 줄마다 따로 그려, 쓰던 글이 다시 그려지며 사라지지 않게 한다
+function drawLines(c) {
+  const list = $("#checksubs");
+  for (const u of c.data.lines) {
+    let row = list.querySelector(`[data-line="${u.id}"]`);
+    if (!row) {
+      row = document.createElement("div");
+      row.className = "said"; row.dataset.line = u.id;
+      row.innerHTML = `<div class="when"></div><div class="text"><p></p><textarea rows="2" aria-label="영어 자막"></textarea><small></small></div><div class="side"></div>`;
+      $("p", row).textContent = u.ko;
+      $("small", row).textContent = u.note;
+      $("textarea", row).value = (u.fix && u.fix.en) || u.en;
+      list.appendChild(row);
+    }
+    const typed = $("textarea", row).value.trim().replace(/\s+/g, " "), off = c.busy ? "disabled" : "", now_ = (u.fix && u.fix.en) || u.en;
+    setHTML($(".when", row), `<button type="button" class="btn small" data-act="hear" data-from="${u.start - 0.3}" data-to="${u.end + 0.3}" aria-label="${mmss(u.start)} 듣기">${mmss(u.start)} ▶</button>`);
+    setHTML($(".side", row), `${u.fix ? `<span class="badge done">${DID[u.fix.do]}</span>` : ""}
+      ${typed && typed !== now_ ? `<button class="btn small" data-act="line" data-do="text" ${off}>저장</button>` : u.fix ? `<button class="btn small" data-act="line" data-do="" ${off}>되돌리기</button>` : `<button class="btn small" data-act="line" data-do="ok" ${off}>맞음</button>`}`);
+  }
+}
+
 // ---------- 차시 하나 ----------
 
 function showLesson(name) {
   const my = token;
-  const local = { version: null, confirmStop: false, busy: false, ups: {}, error: "", stick: true, data: null, screen: null, cap: null };
+  const local = { version: null, confirmStop: false, busy: false, ups: {}, error: "", stick: true, data: null, screen: null, cap: null, chk: null };
   foot.textContent = "";
   view.innerHTML = `
     <p class="crumb"><a href="#/">차시 목록</a> / ${esc(name)}</p>
@@ -546,6 +679,28 @@ function showLesson(name) {
       <section id="inputs" class="card" data-admin></section>
       <section id="outputs" class="card"></section>
     </div>
+    <section id="check" class="card" hidden>
+      <div id="checkhead" class="bar"></div>
+      <div id="checkbody" hidden>
+        <div id="checkerr"></div>
+        <div id="checkin" hidden>
+          <div id="checktabs" class="tabs" role="group" aria-label="확인할 것"></div>
+          <div id="checkink">
+            <div class="spotbar"><div id="spots" tabindex="0" aria-label="확인할 곳의 시각"></div>
+              <form id="spotfind"><input type="text" inputmode="numeric" placeholder="35:58" maxlength="8" aria-label="다른 시각"><button class="btn small">찾기</button></form></div>
+            <div id="spot">
+              <div class="pair">
+                <figure><figcaption>원본</figcaption><div class="pane"><img alt="원본 화면" draggable="false"><div id="pickmark"></div></div></figure>
+                <figure><figcaption>결과 · 옮길 곳을 끌어서 고르기</figcaption><div class="pane low"><img alt="영문 화면에 필기를 옮긴 결과" draggable="false"><div id="pickword"></div></div></figure>
+              </div>
+              <div id="spotnow" class="chips" aria-live="polite"></div>
+              <div id="spotbtns" class="actions"></div>
+            </div>
+          </div>
+          <div id="checksubs" hidden></div>
+        </div>
+      </div>
+    </section>
     <section id="captions" class="card" hidden>
       <div id="caphead"></div>
       <div id="capedit" hidden>
@@ -590,9 +745,25 @@ function showLesson(name) {
     if (my !== token) return;
     if (ok && path === "screen") local.screen = null;
     if (ok && path === "captions") local.cap = null;
+    if (ok && path === "check/apply") local.chk = null;
     local.busy = false; local.confirmStop = false;
     tick();
   };
+
+  // 확인할 곳에서 고친 것을 적는다. 적은 뒤 그림이 새로 그려진다
+  const fix = async (body, after) => {
+    const c = local.chk;
+    if (!c || c.busy) return;
+    const saving = loadCheck(name, local, body);
+    draw();
+    const ok = await saving;
+    if (my !== token || local.chk !== c) return;
+    c.drag = null;
+    if (ok && after) after(c);
+    Object.assign(local.data.check, { left: c.data.left, notes_left: c.data.notes_left, changed: c.data.changed, waiting: c.data.waiting, bad: c.data.bad });
+    draw();
+  };
+  const hear = new Audio();
 
   view.onclick = (ev) => {
     const el = ev.target.closest("[data-act]");
@@ -616,11 +787,52 @@ function showLesson(name) {
       const [x, y, w, h] = local.screen.slide;
       local.screen.cover.push([x + w * 0.75, y + h * 0.75, w * 0.25, h * 0.25].map(Math.round));
       draw();
+    } else if (what === "check-open") { openCheck(name, local).then(() => my === token && draw()); draw(); }
+    else if (what === "check-close") { local.chk = null; draw(); }
+    else if (what === "check-apply") act("check/apply");
+    else if (what === "check-tab") { local.chk.tab = el.dataset.tab; draw(); }
+    else if (what === "spot") { goSpot(local.chk, Number(el.dataset.i)); draw(); }
+    else if (what === "spot-next") { nextSpot(local.chk); draw(); }
+    else if (what === "mark") { local.chk.mark = Number(el.dataset.id); draw(); }
+    else if (what === "fix") {
+      const c = local.chk, todo = el.dataset.do || null, p = spotOf(c), from = c.at;
+      // "맞음"은 이 곳에서 아직 고치지 않은 획을 모두 본 것으로 하고 다음 곳으로 간다. 이미 고친 획은 그대로 둔다
+      const ids = todo === "ok" ? (c.free ? [c.mark] : p.marks).filter((i) => !c.data.fixed[i]) : [c.mark];
+      if (ids.length) fix({ marks: ids.map((id) => ({ id, do: todo })) }, todo === "ok" && !c.free ? () => { if (!c.free && c.at === from) nextSpot(c); } : null);       // 적는 사이에 다른 곳을 골랐으면 그대로 둔다
+      else { nextSpot(c); draw(); }
+    } else if (what === "hear") { hear.src = `/api/lessons/${name}/sound?from=${el.dataset.from}&to=${el.dataset.to}`; hear.play(); }
+    else if (what === "line") {
+      const row = el.closest("[data-line]"), id = Number(row.dataset.line), todo = el.dataset.do || null;
+      fix({ line: id, do: todo, en: $("textarea", row).value }, (c) => { if (!todo) $("textarea", row).value = c.data.lines.find((u) => u.id === id).en; });
     } else if (what === "cap-edit") openCaptions(name, local.data, local).then(() => my === token && draw());
     else if (what === "cap-place") { Object.assign(local.cap, { place: el.dataset.place, margin: local.data.captions.usual }); draw(); }
     else if (what === "cap-cancel") { local.cap = null; draw(); }
     else if (what === "cap-save") act("captions", { place: local.cap.place, margin: local.cap.margin, run: local.data.state === "done" });
   };
+  // 결과 그림에서 낱말을 누르거나 끌어서 고른다. 떼면 그리로 옮긴다
+  $("#pickword").addEventListener("pointerdown", (ev) => {
+    const c = local.chk, at = ev.target.dataset.word;
+    if (ev.button !== 0 || !c || c.busy || at == null || c.mark == null) return;
+    ev.preventDefault();
+    c.drag = [Number(at), Number(at)];
+    draw();
+    const over = (m) => {
+      const w = document.elementFromPoint(m.clientX, m.clientY)?.dataset?.word;
+      if (w != null && c.drag && c.drag[1] !== Number(w)) { c.drag[1] = Number(w); draw(); }
+    };
+    const end = (m) => {
+      for (const [k, f] of [["pointermove", over], ["pointerup", end], ["pointercancel", end]]) window.removeEventListener(k, f);
+      const words = c.drag;
+      if (m.type === "pointerup" && words && local.chk === c) fix({ marks: [{ id: c.mark, do: "move", words }] });
+      else { c.drag = null; draw(); }
+    };
+    window.addEventListener("pointermove", over);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  });
+  for (const img of document.querySelectorAll("#spot img")) for (const k of ["load", "error"]) img.addEventListener(k, () => $("#spot").classList.toggle("loading", ![...document.querySelectorAll("#spot img")].every((q) => q.complete)));
+  $("#spotfind").addEventListener("submit", (ev) => { ev.preventDefault(); if (local.chk) { findTime(local.chk, $("input", ev.target).value); draw(); } });
+  $("#checksubs").addEventListener("input", () => local.chk && draw());
   $("#shot").addEventListener("pointerdown", (ev) => {
     if (!local.screen || !local.data) return;
     const { frame } = local.data.screen;
@@ -703,6 +915,7 @@ function drawLesson(name, d, local) {
 
   drawScreen(name, d, local);
   drawCaptions(name, d, local);
+  drawCheck(name, d, local);
 
   // 입력. 유튜브 링크로 받는 차시는 영상 줄 아래에 제목과 링크를 보인다
   const from = d.link ? `<small>${d.link.title ? esc(d.link.title) + (d.link.channel ? ` (${esc(d.link.channel)})` : "") + (d.link.length ? `, ${clock(d.link.length)}` : "") + "<br>" : ""}
