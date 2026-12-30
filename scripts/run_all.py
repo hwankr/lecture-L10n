@@ -257,7 +257,7 @@ def remember_place(lesson, name, mark):
 
 FIX_MARKS = "work/run_all/fixes.json"     # 단계마다, 결과를 만들 때의 fixes.json 값. 적힌 것이 없으면 고친 것 없이 만든 것이다
 REDO = "work/run_all/redo.json"           # 결과가 있어도 다음 실행에서 다시 할 단계들. 끝나면 하나씩 지운다
-LIST_STEPS = ("ink", "align", "move")     # 확인할 곳 목록이 생기기 전에 만든 차시에서, 목록까지 만들려면 다시 할 단계
+LIST_STEPS = ("render", "ink", "align", "move")     # 확인할 곳 목록이 생기기 전에 만든 차시에서, 목록까지 만들려면 다시 할 단계. align이 지금 코드로 영어 자리를 재므로 영문 화면(render)도 지금 코드로 다시 그려야 자리가 맞는다
 
 
 def ask_again(lesson, names):

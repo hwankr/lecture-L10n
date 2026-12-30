@@ -181,7 +181,8 @@ def doubled(pairs, box):
         return sum(max(0, min(b[2], box[2]) - max(b[0], box[0])) for b in p["ko_boxes"]
                    if b[1] < box[3] and box[1] < b[3] + 0.9 * (b[3] - b[1])) / max(1, wide(p["ko_boxes"]))
     out = set()
-    for p in pairs:
+    for p in sorted(pairs, key=lambda p: -wide(p["en_boxes"])):     # 영어 구가 넓은 짝부터. 이미 뺀 짝은 다시 견주지 않는다 (둘이 서로를 빼면 획이 사라진다)
+        if p["id"] in out: continue
         same = [q for q in pairs if q["id"] in p.get("same_as", []) and q["id"] not in out]
         if not same: continue
         if share(p) * wide(p["en_boxes"]) > 1.15 * sum(share(q) * min(wide(q["en_boxes"]), wide(p["en_boxes"])) for q in same): out |= {q["id"] for q in same}
